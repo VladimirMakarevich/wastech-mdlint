@@ -76,9 +76,13 @@ export function initLocalGraph(): void {
     }
     sized.disconnect();
     const params = new URLSearchParams({ path });
-    // Set on a changed document's page while it shows its changes.
+    // Set on a changed document's page while it shows its changes, with the comparison it shows them
+    // from when that is only the uncommitted work.
     if (canvas.dataset.changes === "1") {
       params.set("changes", "1");
+    }
+    if (canvas.dataset.compare !== undefined) {
+      params.set("compare", canvas.dataset.compare);
     }
     void draw(canvas, `/api/neighbors?${params.toString()}`, "local");
   });

@@ -143,12 +143,12 @@ function renderControls(
   return h("div.changes-controls", [
     h(
       "nav.changes-mode.segmented.is-even",
-      { ariaLabel: "What to compare" },
+      { ariaLabel: "Compare" },
       COMPARE_SEGMENTS.map(([value, label]) =>
         h(
           "a.segment",
           {
-            href: changesHref(value, baseline, "compare"),
+            href: changesHref(value, baseline),
             ariaCurrent: value === mode ? "page" : undefined,
           },
           label,
@@ -159,12 +159,12 @@ function renderControls(
       ? undefined
       : h(
           "nav.changes-since.segmented.is-even",
-          { ariaLabel: "Compare with" },
+          { ariaLabel: "From" },
           BASELINES.map(([value]) =>
             h(
               "a.segment",
               {
-                href: changesHref(mode, value, "since"),
+                href: changesHref(mode, value),
                 ariaCurrent: value === baseline ? "page" : undefined,
               },
               baselineLabel(value, mode),
@@ -360,10 +360,9 @@ function documentCard(
     href:
       review.status === "D"
         ? undefined
-        : // The view is left to the one the reader chose last, which an address at the default
-          // view stands for; the comparison and the baseline are this page's.
+        : // The view is left to the one the reader chose last, as this page has no switch for it;
+          // the comparison and the baseline are this page's.
           documentViewHref(documentHref(review.path), {
-            view: "rendered",
             baseline,
             compare: shown.mode,
           }),

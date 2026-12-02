@@ -79,13 +79,17 @@ export type BannerReview = {
  * differ on the uncommitted comparison: a mark names the text on disk and is kept whatever the page
  * compares with, so it is made against the branch's review wherever the branch changed the document
  * - the same mark the Changes page's Branch list shows - and against the uncommitted review only for
- * a document whose uncommitted edits bring it back to the base, which the branch does not list.
+ * a document the branch's review does not list. The branch lists every path `git status` reports,
+ * so that is not expected to happen; where it does, the page can still be marked.
  */
 export type BannerChanges = {
   compare: DocumentCompare;
   // The comparison's review of the document; `undefined` for a document the branch changed only in
-  // its commits, shown on the uncommitted comparison.
+  // its commits, shown on the uncommitted comparison - or where that comparison could not be made.
   review: DocumentReview | undefined;
+  // Why the comparison could not be made, when it could not: git's reason, which the line shows in
+  // place of a claim that the document has no uncommitted changes.
+  problem?: string;
   marked: { review: DocumentReview; compare: CompareMode };
 };
 
@@ -134,7 +138,8 @@ const NOTHING_REVIEWED =
  * `compare` is the comparison the page was asked for - named in its address, or the one the reader
  * chose last - kept in every link the line draws but the switch's own, so the way back to the
  * Changes page returns to the list the reader was working through - also from commits only, which
- * this page shows as the whole branch.
+ * this page shows as the whole branch. Every link names all three choices as the page shows them,
+ * so none of them picks up a choice another tab has made the remembered one since.
  */
 export function renderChangeBanner(
   changes: BannerChanges,
@@ -142,8 +147,12 @@ export function renderChangeBanner(
   compare: CompareMode,
   reviewed?: BannerReview,
 ): Element {
-  const baseline = reviewed?.baseline ?? "base";
+  const baseline = shownBaseline(reviewed);
   const { review } = changes;
+  // The Changes page's list to go back to: the comparison's own, or - for a document it does not
+  // list, one with no uncommitted changes - the list the document's mark was made from, which has its
+  // card to land on.
+  const listed = review === undefined ? changes.marked.compare : compare;
   return h("div.changes-banner", [
     h("div.changes-banner-status", [
       review === undefined ? undefined : statusBadge(review.status),
@@ -160,7 +169,7 @@ export function renderChangeBanner(
         h(
           "a.changes-banner-link",
           {
-            href: `${changesHref(compare, baseline)}#${changeCardId(changes.marked.review.path)}`,
+            href: `${changesHref(listed, baseline)}#${changeCardId(changes.marked.review.path)}`,
           },
           "Changes page",
         ),
@@ -171,7 +180,7 @@ export function renderChangeBanner(
 }
 
 // The second row: the three switches, each leading to this page with its own choice changed and the
-// other two kept.
+// other two named as the page shows them.
 function bannerControls(
   changes: BannerChanges,
   shown: ViewChoices,
@@ -185,12 +194,12 @@ function bannerControls(
       "Compare",
       h(
         "nav.changes-compare.segmented.is-compact.is-even",
-        { ariaLabel: "What to compare" },
+        { ariaLabel: "Compare" },
         COMPARE_SEGMENTS.filter(([value]) => value !== "commits").map(
           ([value, label]) =>
             segment(
               label,
-              documentViewHref(page, { ...shown, compare: value }, "compare"),
+              documentViewHref(page, { ...shown, compare: value }),
               value === changes.compare,
             ),
         ),
@@ -201,18 +210,18 @@ function bannerControls(
       : bannerGroup(
           "From",
           baselineSwitch(shown.baseline, reviewed, changes.compare, (value) =>
-            documentViewHref(page, { ...shown, baseline: value }, "since"),
+            documentViewHref(page, { ...shown, baseline: value }),
           ),
         ),
     bannerGroup(
       "Show",
       h(
         "nav.changes-view.segmented.is-compact.is-even",
-        { ariaLabel: "Show the changes" },
+        { ariaLabel: "Show" },
         DIFF_VIEWS.map(([value, label]) =>
           segment(
             label,
-            documentViewHref(page, { ...shown, view: value }, "diff"),
+            documentViewHref(page, { ...shown, view: value }),
             value === shown.view,
           ),
         ),
@@ -221,8 +230,8 @@ function bannerControls(
   ]);
 }
 
-// A switch with its caption before it. The caption is hidden from assistive technology, which reads
-// the switch's own label - a fuller one than a word that only has to fit beside it.
+// A switch with its caption before it. The switch's own label is the same word, so the caption is
+// hidden from assistive technology, which would otherwise read it twice.
 function bannerGroup(caption: string, control: Element): Element {
   return h("div.changes-banner-group", [
     h("span.changes-banner-caption", { ariaHidden: "true" }, caption),
@@ -246,7 +255,7 @@ function bannerText(
   }
   const { review } = changes;
   if (review === undefined) {
-    return "No uncommitted changes";
+    return changes.problem ?? "No uncommitted changes";
   }
   const where =
     changes.compare === "uncommitted"
@@ -257,11 +266,25 @@ function bannerText(
 }
 
 /**
- * The switch between the comparison's baseline and the reader's last review. Always there while
- * review marks are, so the line keeps its shape from one document to the next; on a document never
- * marked, "My last review" is drawn without its address and says why, as there is no version to
- * compare with. The page script gives it the address once the document is marked. `hrefOf` is this
- * page's address with a baseline in place of the current one, every other choice in it kept.
+ * The baseline a page shows: the reader's last review only once there is one - a document never
+ * marked is compared with the comparison's own baseline whatever was asked for - and the
+ * comparison's baseline where review marks are off. What the From switch shows chosen, and so what
+ * every link on the line names: a link naming the review the page did not show would open a page
+ * other than the one the switch promised, once the reader marks the document.
+ */
+export function shownBaseline(reviewed: BannerReview | undefined): Baseline {
+  return reviewed === undefined || reviewed.mark.status === "unreviewed"
+    ? "base"
+    : reviewed.baseline;
+}
+
+/**
+ * The From switch, between the comparison's baseline and the reader's last review. Always there
+ * while review marks are, so the line keeps its shape from one document to the next; on a document
+ * never marked, "My last review" is drawn without its address and says why, as there is no version
+ * to compare with. The page script gives it the address once the document is marked. `baseline` is
+ * the one the page shows (`shownBaseline`), and `hrefOf` this page's address with another baseline
+ * in its place, every other choice in it kept.
  */
 function baselineSwitch(
   baseline: Baseline,
@@ -270,12 +293,9 @@ function baselineSwitch(
   hrefOf: (baseline: Baseline) => string,
 ): Element {
   const unmarked = reviewed.mark.status === "unreviewed";
-  // A document never marked is compared with the baseline whatever the address asks, so that is the
-  // choice the switch shows.
-  const current = unmarked ? "base" : baseline;
   return h(
     "nav.changes-since.segmented.is-compact.is-even",
-    { ariaLabel: "Compare with" },
+    { ariaLabel: "From" },
     BASELINES.map(([value]) =>
       h(
         "a.segment",
@@ -290,7 +310,7 @@ function baselineSwitch(
               // Kept beside the address, so the page script can take the choice away again when
               // the reader clears the document's only mark.
               dataHref: value === "review" ? hrefOf(value) : undefined,
-              ariaCurrent: value === current ? "page" : undefined,
+              ariaCurrent: value === baseline ? "page" : undefined,
             },
         baselineLabel(value, compare),
       ),
@@ -310,19 +330,6 @@ export function historyDetails(relPath: string): Element {
   ]);
 }
 
-/**
- * One of the three choices a page keeps in its address: `diff` (the view), `since` (the baseline)
- * and `compare` (the comparison).
- *
- * The browser remembers the last of each and the server falls back to it where an address names
- * none, so the next document opens as the reader left the last. A choice at its default is left out
- * of an address, which then means "as remembered" - except in the switch that chooses it, which
- * names it whatever it is (`pinned`): a click on **Branch** has to mean the branch, not whatever
- * comparison is remembered, and so does a copy the browser fetched ahead of that click, before
- * anything remembered could change.
- */
-export type ViewChoice = "diff" | "since" | "compare";
-
 /** The three choices a document's page is shown with. */
 export type ViewChoices = {
   view: DiffView;
@@ -330,37 +337,36 @@ export type ViewChoices = {
   compare: CompareMode;
 };
 
+/**
+ * A document's address naming the choices given, and leaving the rest to the reader's last ones,
+ * which the server reads where an address names none.
+ *
+ * Every link a page draws to the same or another document from its switches names all three, as
+ * the page shows them: left out, a choice would be whatever was remembered last - in another tab
+ * since, say - and a click that only changed the view would change the comparison too. So would a
+ * copy the browser fetched ahead of the click. Only links from outside leave choices out - the tree,
+ * the header, and the view on the Changes page's cards, which that page has no switch for - since
+ * those are where the next document should open as the reader left the last.
+ */
 export function documentViewHref(
   page: string,
-  { view, baseline, compare }: ViewChoices,
-  pinned?: ViewChoice,
+  { view, baseline, compare }: Partial<ViewChoices>,
 ): string {
   const params = new URLSearchParams();
-  if (view !== "rendered" || pinned === "diff") {
+  if (view !== undefined) {
     params.set("diff", view);
   }
-  if (baseline === "review" || pinned === "since") {
+  if (baseline !== undefined) {
     params.set("since", baseline);
   }
-  if (compare !== "branch" || pinned === "compare") {
+  if (compare !== undefined) {
     params.set("compare", compare);
   }
   const query = params.toString();
   return query === "" ? page : `${page}?${query}`;
 }
 
-export function changesHref(
-  mode: CompareMode,
-  baseline: Baseline,
-  pinned?: Exclude<ViewChoice, "diff">,
-): string {
-  const params = new URLSearchParams();
-  if (mode !== "branch" || pinned === "compare") {
-    params.set("compare", mode);
-  }
-  if (baseline === "review" || pinned === "since") {
-    params.set("since", baseline);
-  }
-  const query = params.toString();
-  return query === "" ? "/changes" : `/changes?${query}`;
+/** The Changes page's address, naming both of its choices for the same reason a document's does. */
+export function changesHref(mode: CompareMode, baseline: Baseline): string {
+  return `/changes?${new URLSearchParams({ compare: mode, since: baseline }).toString()}`;
 }

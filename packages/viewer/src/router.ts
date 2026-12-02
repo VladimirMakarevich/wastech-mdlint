@@ -118,7 +118,7 @@ export class ViewerRouter {
           review.sendChangesPage(
             request,
             response,
-            withRememberedView(request, params),
+            withRememberedView(request, params, this.ctx.viewCookie),
           ),
       ],
       [
@@ -224,7 +224,7 @@ export class ViewerRouter {
       [
         "/doc/",
         (request, response, rest, params) => {
-          const view = withRememberedView(request, params);
+          const view = withRememberedView(request, params, this.ctx.viewCookie);
           return documents.sendDocument(request, response, {
             relPath: decodeRequestPath(rest),
             view: diffViewOf(view),

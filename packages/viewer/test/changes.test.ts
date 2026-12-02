@@ -331,7 +331,7 @@ describe.skipIf(!hasGit)("the Changes section (requires git on PATH)", () => {
   it("links each changed document to its page, but not a deleted one", async () => {
     const { body } = await get(port, "/changes");
     expect(body).toContain(
-      '<a class="change-path" href="/doc/docs/hub.md">docs/hub.md</a>',
+      '<a class="change-path" href="/doc/docs/hub.md?since=base&#x26;compare=branch">docs/hub.md</a>',
     );
     expect(body).toContain('<span class="change-path">docs/old.md</span>');
   });
@@ -368,7 +368,7 @@ describe.skipIf(!hasGit)("the Changes section (requires git on PATH)", () => {
     ]);
     const { body } = await get(port, "/changes?compare=commits");
     expect(body).toContain(
-      '<a class="segment" href="/changes?compare=commits" aria-current="page">Commits only</a>',
+      '<a class="segment" href="/changes?compare=commits&#x26;since=base" aria-current="page">Commits only</a>',
     );
     expect(body).toContain(", up to the last commit.");
   });
@@ -382,7 +382,7 @@ describe.skipIf(!hasGit)("the Changes section (requires git on PATH)", () => {
     expect(api.compare).toBe("commits");
     const { body } = await get(port, "/changes?worktree=0");
     expect(body).toContain(
-      '<a class="segment" href="/changes?compare=commits" aria-current="page">Commits only</a>',
+      '<a class="segment" href="/changes?compare=commits&#x26;since=base" aria-current="page">Commits only</a>',
     );
   });
 
@@ -421,7 +421,7 @@ describe.skipIf(!hasGit)("the Changes section (requires git on PATH)", () => {
       })),
     );
     expect(body).toContain(
-      '<a class="segment" href="/changes?compare=uncommitted" aria-current="page">Uncommitted</a>',
+      '<a class="segment" href="/changes?compare=uncommitted&#x26;since=base" aria-current="page">Uncommitted</a>',
     );
     expect(body).toContain(
       `Compared with the last commit, <code>${api.head.slice(0, 7)}</code>: only what is not committed yet, untracked files included.`,
@@ -468,9 +468,9 @@ describe.skipIf(!hasGit)("the Changes section (requires git on PATH)", () => {
         ].map((match) => `${match[2]} ${match[1]}`),
         query,
       ).toEqual([
-        "Branch /changes?compare=branch",
-        "Commits only /changes?compare=commits",
-        "Uncommitted /changes?compare=uncommitted",
+        "Branch /changes?compare=branch&#x26;since=base",
+        "Commits only /changes?compare=commits&#x26;since=base",
+        "Uncommitted /changes?compare=uncommitted&#x26;since=base",
       ]);
       expect(nav, query).toContain(`aria-current="page">${current}</a>`);
     }
@@ -481,27 +481,37 @@ describe.skipIf(!hasGit)("the Changes section (requires git on PATH)", () => {
   it("keeps the comparison in a document page's links, and leads back to it", async () => {
     const changes = (await get(port, "/changes?compare=uncommitted")).body;
     expect(changes).toContain(
-      '<a class="change-path" href="/doc/docs/new.md?compare=uncommitted">docs/new.md</a>',
+      '<a class="change-path" href="/doc/docs/new.md?since=base&#x26;compare=uncommitted">docs/new.md</a>',
     );
     const page = (await get(port, "/doc/docs/new.md?compare=uncommitted")).body;
     expect(page).toContain(
-      '<a class="changes-banner-link" href="/changes?compare=uncommitted#change.docs%2Fnew.md">Changes page</a>',
+      '<a class="changes-banner-link" href="/changes?compare=uncommitted&#x26;since=base#change.docs%2Fnew.md">Changes page</a>',
     );
     expect(page).toContain(
-      '<a class="segment" href="/doc/docs/new.md?diff=source&#x26;compare=uncommitted">Source</a>',
+      '<a class="segment" href="/doc/docs/new.md?diff=source&#x26;since=base&#x26;compare=uncommitted">Source</a>',
     );
-    // Opened from the whole branch, the same page adds nothing to its links but the switch's own
-    // way to the uncommitted comparison.
+    // Opened from the whole branch, every link the page draws to itself or the Changes page names
+    // the branch - read from the links themselves, the Blame switch's too - so none of them picks
+    // up a comparison another tab has made the remembered one since.
     const plain = (await get(port, "/doc/docs/new.md")).body;
     expect(plain).toContain(
-      '<a class="changes-banner-link" href="/changes#change.docs%2Fnew.md">Changes page</a>',
+      '<a class="changes-banner-link" href="/changes?compare=branch&#x26;since=base#change.docs%2Fnew.md">Changes page</a>',
     );
-    const withoutSwitch = plain.replace(
-      /<nav class="changes-compare[\s\S]*?<\/nav>/,
-      "",
-    );
-    expect(withoutSwitch).not.toBe(plain);
-    expect(withoutSwitch).not.toMatch(/(\?|&#x26;)compare=/);
+    const ownLinks = [
+      ...plain.matchAll(/ href="(\/(?:doc\/docs\/new\.md|changes)\?[^"]*)"/g),
+    ].map((match) => match[1]!.replaceAll("&#x26;", "&"));
+    expect(ownLinks.length).toBeGreaterThan(5);
+    for (const link of ownLinks) {
+      const params = new URL(link, "http://viewer.invalid").searchParams;
+      expect(params.get("since"), link).toBe("base");
+      expect(["branch", "uncommitted"], link).toContain(params.get("compare"));
+    }
+    // Only the switch's own way to the uncommitted comparison names another one.
+    expect(
+      ownLinks.filter((link) => link.includes("compare=uncommitted")),
+    ).toEqual([
+      "/doc/docs/new.md?diff=rendered&since=base&compare=uncommitted",
+    ]);
   });
 
   // The switch above a document reads back as its two comparisons, the current one marked, and
@@ -510,7 +520,7 @@ describe.skipIf(!hasGit)("the Changes section (requires git on PATH)", () => {
   it("switches a document's page between the branch and the uncommitted work", async () => {
     const compareNav = (body: string) => {
       const nav =
-        /<nav class="changes-compare segmented is-compact is-even" aria-label="What to compare">[\s\S]*?<\/nav>/.exec(
+        /<nav class="changes-compare segmented is-compact is-even" aria-label="Compare">[\s\S]*?<\/nav>/.exec(
           body,
         )?.[0] ?? "";
       return [
@@ -528,12 +538,12 @@ describe.skipIf(!hasGit)("the Changes section (requires git on PATH)", () => {
           .body,
       ),
     ).toEqual([
-      "Branch /doc/docs/new.md?diff=source&#x26;compare=branch",
-      "Uncommitted /doc/docs/new.md?diff=source&#x26;compare=uncommitted *",
+      "Branch /doc/docs/new.md?diff=source&#x26;since=base&#x26;compare=branch",
+      "Uncommitted /doc/docs/new.md?diff=source&#x26;since=base&#x26;compare=uncommitted *",
     ]);
     expect(compareNav((await get(port, "/doc/docs/new.md")).body)).toEqual([
-      "Branch /doc/docs/new.md?compare=branch *",
-      "Uncommitted /doc/docs/new.md?compare=uncommitted",
+      "Branch /doc/docs/new.md?diff=rendered&#x26;since=base&#x26;compare=branch *",
+      "Uncommitted /doc/docs/new.md?diff=rendered&#x26;since=base&#x26;compare=uncommitted",
     ]);
   });
 
@@ -547,7 +557,7 @@ describe.skipIf(!hasGit)("the Changes section (requires git on PATH)", () => {
       '<span class="changes-banner-text">Added since the last commit · +3 −0</span>',
     );
     expect(article).toContain(
-      '<a class="segment" href="/doc/docs/new.md?since=base&#x26;compare=uncommitted" aria-current="page">Last commit</a>',
+      '<a class="segment" href="/doc/docs/new.md?diff=rendered&#x26;since=base&#x26;compare=uncommitted" aria-current="page">Last commit</a>',
     );
   });
 
@@ -564,7 +574,7 @@ describe.skipIf(!hasGit)("the Changes section (requires git on PATH)", () => {
     expect(uncommitted).not.toContain('class="change-status');
     expect(uncommitted).not.toContain("data-change");
     expect(uncommitted).toContain(
-      '<a class="segment" href="/doc/rules/style.md?compare=branch">Branch</a>',
+      '<a class="segment" href="/doc/rules/style.md?diff=rendered&#x26;since=base&#x26;compare=branch">Branch</a>',
     );
     const branch = articleOf((await get(port, "/doc/rules/style.md")).body);
     expect(branch).toContain(
@@ -574,14 +584,27 @@ describe.skipIf(!hasGit)("the Changes section (requires git on PATH)", () => {
   });
 
   // The reader's last choices, as the page script stores them: a page opened from the tree, with
-  // nothing in its address, shows the document as the reader left the last one. The address still
-  // wins, a cookie of another viewer's port is not this one's, and the JSON a script asks for is
-  // what it names - the cookie stands in for a reader's choice, never for a script's.
+  // nothing in its address, shows the document as the reader left the last one, and says in its
+  // head which choices it showed so the script can write them into its address. The address still
+  // wins, another repository's cookie is not this one's, and the JSON a script asks for is what it
+  // names - the cookie stands in for a reader's choice, never for a script's.
   it("opens a page with the reader's last choices where its address names none", async () => {
-    const cookieFor = (viewerPort: number, choices: string) =>
-      `wastech-view-${String(viewerPort)}=${encodeURIComponent(choices)}`;
+    const meta = (body: string, name: string) =>
+      new RegExp(`<meta name="${name}" content="([^"]*)">`).exec(body)?.[1];
+    const fresh = (await get(port, "/doc/docs/new.md")).body;
+    const name = meta(fresh, "wastech-view-cookie") ?? "";
+    expect(name).toMatch(/^wastech-view-[0-9a-f]{16}$/);
+    expect(meta(fresh, "wastech-view")).toBe(
+      "diff=rendered&#x26;since=base&#x26;compare=branch",
+    );
+    // An unchanged document has no switches, so nothing to remember or write into its address.
+    expect(meta((await get(port, "/doc/README.md")).body, "wastech-view")).toBe(
+      undefined,
+    );
+    const cookieFor = (cookieName: string, choices: string) =>
+      `${cookieName}=${encodeURIComponent(choices)}`;
     const cookie = {
-      Cookie: `other=1; ${cookieFor(port, "compare=uncommitted&diff=source")}`,
+      Cookie: `other=1; ${cookieFor(name, "compare=uncommitted&diff=source")}`,
     };
     const current = (body: string, nav: string) =>
       new RegExp(
@@ -592,6 +615,9 @@ describe.skipIf(!hasGit)("the Changes section (requires git on PATH)", () => {
     expect(current(remembered, "changes-compare")).toBe("Uncommitted");
     expect(current(remembered, "changes-view")).toBe("Source");
     expect(articleOf(remembered)).toContain('<div class="change-source">');
+    expect(meta(remembered, "wastech-view")).toBe(
+      "diff=source&#x26;since=base&#x26;compare=uncommitted",
+    );
 
     const named = (
       await get(port, "/doc/docs/new.md?compare=branch&diff=off", cookie)
@@ -608,7 +634,10 @@ describe.skipIf(!hasGit)("the Changes section (requires git on PATH)", () => {
 
     const elsewhere = (
       await get(port, "/doc/docs/new.md", {
-        Cookie: cookieFor(port + 1, "compare=uncommitted&diff=source"),
+        Cookie: cookieFor(
+          "wastech-view-0123456789abcdef",
+          "compare=uncommitted&diff=source",
+        ),
       })
     ).body;
     expect(current(elsewhere, "changes-compare")).toBe("Branch");
@@ -623,6 +652,20 @@ describe.skipIf(!hasGit)("the Changes section (requires git on PATH)", () => {
     expect(api.compare).toBe("branch");
   });
 
+  // The small graph beside a document marks what its page marks: on the uncommitted comparison only
+  // the uncommitted work's changes. The hub the guide links to changed in the branch's commits alone.
+  it("marks a document's neighbors from the comparison its page shows", async () => {
+    const hubChange = async (query: string) =>
+      (
+        JSON.parse(
+          (await get(port, `/api/neighbors?path=docs%2Fguide.md&${query}`))
+            .body,
+        ) as { nodes: { path: string; change?: string }[] }
+      ).nodes.find((node) => node.path === "docs/hub.md")?.change;
+    expect(await hubChange("changes=1")).toBe("M");
+    expect(await hubChange("changes=1&compare=uncommitted")).toBeUndefined();
+  });
+
   // Commits only ends at the last commit, whose lines are not the ones a page renders once the file
   // has uncommitted edits, so a document opened from that list shows the whole branch - and says
   // Branch - while every other link keeps the list it came from.
@@ -634,13 +677,13 @@ describe.skipIf(!hasGit)("the Changes section (requires git on PATH)", () => {
       '<span class="changes-banner-text">Modified in this branch · +1 −1</span>',
     );
     expect(page).toContain(
-      '<a class="segment" href="/doc/rules/style.md?compare=branch" aria-current="page">Branch</a>',
+      '<a class="segment" href="/doc/rules/style.md?diff=rendered&#x26;since=base&#x26;compare=branch" aria-current="page">Branch</a>',
     );
     expect(page).toContain(
-      '<a class="changes-banner-link" href="/changes?compare=commits#change.rules%2Fstyle.md">Changes page</a>',
+      '<a class="changes-banner-link" href="/changes?compare=commits&#x26;since=base#change.rules%2Fstyle.md">Changes page</a>',
     );
     expect(page).toContain(
-      '<a class="segment" href="/doc/rules/style.md?diff=off&#x26;compare=commits">Off</a>',
+      '<a class="segment" href="/doc/rules/style.md?diff=off&#x26;since=base&#x26;compare=commits">Off</a>',
     );
   });
 
@@ -749,10 +792,10 @@ describe.skipIf(!hasGit)(
         '<span class="changes-banner-text">Modified in this branch · +1 −2</span>',
       );
       expect(article).toContain(
-        '<a class="segment" href="/doc/docs/page.md?diff=rendered" aria-current="page">Rendered</a><a class="segment" href="/doc/docs/page.md?diff=source">Source</a><a class="segment" href="/doc/docs/page.md?diff=off">Off</a>',
+        '<a class="segment" href="/doc/docs/page.md?diff=rendered&#x26;since=base&#x26;compare=branch" aria-current="page">Rendered</a><a class="segment" href="/doc/docs/page.md?diff=source&#x26;since=base&#x26;compare=branch">Source</a><a class="segment" href="/doc/docs/page.md?diff=off&#x26;since=base&#x26;compare=branch">Off</a>',
       );
       expect(article).toContain(
-        '<a class="changes-banner-link" href="/changes#change.docs%2Fpage.md">Changes page</a>',
+        '<a class="changes-banner-link" href="/changes?compare=branch&#x26;since=base#change.docs%2Fpage.md">Changes page</a>',
       );
     });
 
@@ -779,7 +822,7 @@ describe.skipIf(!hasGit)(
       const { body } = await get(port, "/doc/docs/page.md?diff=source");
       const article = articleOf(body);
       expect(article).toContain(
-        '<a class="segment" href="/doc/docs/page.md?diff=source" aria-current="page">Source</a>',
+        '<a class="segment" href="/doc/docs/page.md?diff=source&#x26;since=base&#x26;compare=branch" aria-current="page">Source</a>',
       );
       expect(article).toMatch(
         /<div class="change-source"><div class="diff-wrap"><table class="diff">/,
@@ -794,7 +837,7 @@ describe.skipIf(!hasGit)(
       const { body } = await get(port, "/doc/docs/page.md?diff=off");
       const article = articleOf(body);
       expect(article).toContain(
-        '<a class="segment" href="/doc/docs/page.md?diff=off" aria-current="page">Off</a>',
+        '<a class="segment" href="/doc/docs/page.md?diff=off&#x26;since=base&#x26;compare=branch" aria-current="page">Off</a>',
       );
       expect(article).toContain("Write in the past tense.");
       expect(article).not.toContain("data-change");

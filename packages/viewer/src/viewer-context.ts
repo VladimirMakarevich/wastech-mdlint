@@ -19,6 +19,7 @@ import type { SinceReview } from "./review-state.js";
 import type { ReviewStore } from "./review-store.js";
 import type { DocumentSearch } from "./search.js";
 import { treeMarksOf } from "./tree-marks.js";
+import { viewCookieName } from "./view-memory.js";
 
 // What every route of one running viewer shares: the corpus and what is known about it, the git
 // review, the switches the command line set, and the few actions that touch all of it. The server
@@ -37,6 +38,7 @@ export type PageBody = Omit<
   | "marks"
   | "eventSequence"
   | "findingsPanel"
+  | "viewCookie"
 >;
 
 // A document page's findings panel, read with the tree's counts so the two never disagree. Nothing
@@ -77,6 +79,10 @@ export type ViewerContext = {
   // carries it came from a page this server rendered. Undefined on a binding other machines reach
   // (`changeTokenFor`), where every request with a body is refused and no page carries one.
   changeToken: string | undefined;
+  // The cookie that remembers the reader's last choice of each switch, named after this repository
+  // (`viewCookieName`): read by the server where an address names no choice, and written by the page
+  // script, which learns the name from the page.
+  viewCookie: string;
   page(params: PageBody): Promise<string>;
   sendNotFound(
     request: IncomingMessage,
@@ -92,10 +98,11 @@ export type ViewerContext = {
 export function viewerContext(
   state: Omit<
     ViewerContext,
-    "page" | "sendNotFound" | "absolutePathOf" | "relint"
+    "page" | "sendNotFound" | "absolutePathOf" | "relint" | "viewCookie"
   >,
 ): ViewerContext {
   const siteName = path.basename(state.corpus.rootDir) || "repository";
+  const viewCookie = viewCookieName(state.corpus.rootDir);
   const page = async (params: PageBody): Promise<string> => {
     // Read before the marks, so an event sent while they are read is one the page is sent again
     // rather than one it claims to include. The panel is read in the same turn as the tree's counts,
@@ -117,10 +124,12 @@ export function viewerContext(
       marks,
       eventSequence,
       findingsPanel,
+      viewCookie,
     });
   };
   return {
     ...state,
+    viewCookie,
     page,
     async sendNotFound(request, response, message) {
       sendHtml(

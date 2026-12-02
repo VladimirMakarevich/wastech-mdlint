@@ -80,6 +80,10 @@ export class ChangesRoutes {
         ),
         // The "Viewed" checkboxes send their mark with it.
         changeToken: marks === undefined ? undefined : ctx.changeToken,
+        viewChoices: new URLSearchParams({
+          compare: mode,
+          since: baseline,
+        }).toString(),
       }),
       request.method === "HEAD",
     );
@@ -233,9 +237,10 @@ export class ChangesRoutes {
     });
   }
 
-  // One section of a changed document marked reviewed or not, from its page's outline. Always the
-  // work tree's review, the one a document's page shows; the section's text is the review's own, and
-  // only the version the page showed may be marked, as for a whole document.
+  // One section of a changed document marked reviewed or not, from its page's outline. Looked up in
+  // the review the request names - the one the page made the document's marks from - as a whole
+  // document's mark is: the section's text is that review's own, and only the version the page showed
+  // may be marked.
   async changeSectionMark(
     response: ServerResponse,
     body: unknown,
@@ -250,12 +255,12 @@ export class ChangesRoutes {
       sendJson(response, { status: "refused", error: parsed.message }, 400);
       return;
     }
-    const review = await changes.review("branch");
+    const { request: asked } = parsed;
+    const review = await changes.review(asked.compare);
     if ("available" in review) {
       sendJson(response, { status: "refused", error: review.message }, 409);
       return;
     }
-    const { request: asked } = parsed;
     // Only ever compared against the review's own paths and the document's own section keys.
     const entry = review.documents.find(
       (document) => document.path === asked.path,

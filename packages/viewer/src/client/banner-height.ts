@@ -19,8 +19,8 @@ export function initBannerHeight(): void {
     root.style.setProperty("--banner-height", `${banner.offsetHeight}px`);
     if (first) {
       first = false;
-      // A page opened at a heading was scrolled to it before this script ran, by the one-row
-      // figure; on a wrapped line that left the heading under it, so it is scrolled to again.
+      // A page opened at a heading was scrolled to it before this script ran, by the two-row
+      // figure; where a row wrapped that left the heading under it, so it is scrolled to again.
       const target = targetOfHash();
       if (
         target !== null &&

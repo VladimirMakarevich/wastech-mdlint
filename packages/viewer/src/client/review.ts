@@ -3,8 +3,6 @@
 // left. The server renders every status, so a page reads right without this script; the script only
 // sends a mark and shows the answer - never a mark it was not told was saved.
 
-import { rememberedChoice } from "./view-memory.js";
-
 type ReviewStatus = "unreviewed" | "reviewed" | "changed";
 
 type Saved = {
@@ -144,6 +142,7 @@ async function markSection(
     section: button.dataset.section,
     hash: button.dataset.hash,
     reviewed,
+    compare: button.dataset.compare,
   });
   button.disabled = false;
   const toggle = document.querySelector<HTMLLabelElement>(
@@ -491,12 +490,10 @@ async function goToDocument(
   documentPath: string,
   step: 1 | -1,
 ): Promise<void> {
-  // The comparison this page shows the document in - named in its address, or else the one the
-  // reader chose last: stepping walks that list in its order - only the documents with uncommitted
-  // edits, say - rather than the whole branch's, and a deleted document's card is shown in it.
-  const compare =
-    new URLSearchParams(location.search).get("compare") ??
-    rememberedChoice("compare");
+  // The comparison this page shows the document in, which the page writes into its address once it
+  // has opened: stepping walks that list in its order - only the documents with uncommitted edits,
+  // say - rather than the whole branch's, and a deleted document's card is shown in it.
+  const compare = new URLSearchParams(location.search).get("compare");
   const query =
     compare === null ? "" : `?${new URLSearchParams({ compare }).toString()}`;
   let documents: ChangedDocument[];
@@ -508,7 +505,12 @@ async function goToDocument(
   } catch {
     return;
   }
-  const start = documents.findIndex((entry) => entry.path === documentPath);
+  // A document the list leaves out - one with no uncommitted changes, opened on that comparison -
+  // stands outside it: the next one is the list's first left to review, the previous its last.
+  let start = documents.findIndex((entry) => entry.path === documentPath);
+  if (start === -1) {
+    start = step === 1 ? -1 : documents.length;
+  }
   for (
     let index = start + step;
     index >= 0 && index < documents.length;

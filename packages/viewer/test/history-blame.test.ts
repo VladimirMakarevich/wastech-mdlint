@@ -126,7 +126,7 @@ describe.skipIf(!hasGit)("history and blame (requires git on PATH)", () => {
     const plain = await get(port, "/doc/docs/guide.md");
     expect(articleOf(plain.body)).not.toContain("data-blame");
     expect(plain.body).toContain(
-      '<a class="blame-toggle" href="/doc/docs/guide.md?blame=1" aria-pressed="false"',
+      '<a class="blame-toggle" href="/doc/docs/guide.md?diff=rendered&#x26;since=base&#x26;compare=branch&#x26;blame=1" aria-pressed="false"',
     );
 
     const blamed = await get(port, "/doc/docs/guide.md?blame=1");
@@ -142,7 +142,7 @@ describe.skipIf(!hasGit)("history and blame (requires git on PATH)", () => {
       /title="[^"]*Reword the second paragraph"[^>]*>Second paragraph, reworded\./,
     );
     expect(blamed.body).toContain(
-      '<a class="blame-toggle" href="/doc/docs/guide.md" aria-pressed="true"',
+      '<a class="blame-toggle" href="/doc/docs/guide.md?diff=rendered&#x26;since=base&#x26;compare=branch" aria-pressed="true"',
     );
   });
 });
