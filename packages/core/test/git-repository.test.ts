@@ -25,12 +25,14 @@ import {
 } from "../src/git/git-command.js";
 import {
   composeChanges,
+  parseNameStatus,
+  parseStatusPorcelain,
+} from "../src/git/change-list.js";
+import {
   type GitChange,
   type GitRepository,
   type GitUnavailable,
   openGitRepository,
-  parseNameStatus,
-  parseStatusPorcelain,
   repositoryConfigOverrides,
 } from "../src/git/git-repository.js";
 import {
@@ -475,6 +477,46 @@ describe.skipIf(!hasGit)("openGitRepository (requires git on PATH)", () => {
       expect(added.commonDir).toBe(atTop.commonDir);
       expect(added.gitDir).not.toBe(atTop.gitDir);
       expect(path.dirname(path.dirname(added.gitDir))).toBe(atTop.commonDir);
+    },
+    TIMEOUT_MS,
+  );
+
+  // The work-tree half alone is what a host without a file watcher asks on a timer, so it has to
+  // agree with `changedPaths` from `HEAD` - every kind of change, under a root below the top level -
+  // and still answer before the first commit, where there is no `HEAD` to name.
+  it(
+    "lists the work tree's changes from HEAD alone, before the first commit too",
+    async () => {
+      const fixture = await makeRepo();
+      await fixture.write("docs/edit.md", "before\n");
+      await fixture.write("docs/drop.md", "dropped\n");
+      await fixture.write("outside.md", "outside\n");
+      fixture.commit("base");
+      await fixture.write("docs/edit.md", "after\n");
+      await rm(path.join(fixture.repo, "docs", "drop.md"));
+      await fixture.write("docs/new/untracked.md", "untracked\n");
+      await fixture.write("outside.md", "outside, edited\n");
+
+      const docs = await open(path.join(fixture.repo, "docs"), fixture.env);
+      const expected = [
+        { status: "D", path: "drop.md" },
+        { status: "M", path: "edit.md" },
+        { status: "A", path: "new/untracked.md" },
+      ];
+      expect(await docs.workTreeChanges()).toEqual(expected);
+      expect(
+        await docs.changedPaths((await docs.headCommit()) ?? "", {
+          worktree: true,
+        }),
+      ).toEqual(expected);
+
+      const unborn = await makeRepo();
+      await unborn.write("first.md", "first\n");
+      const fresh = await open(unborn.repo, unborn.env);
+      expect(await fresh.headCommit()).toBeUndefined();
+      expect(await fresh.workTreeChanges()).toEqual([
+        { status: "A", path: "first.md" },
+      ]);
     },
     TIMEOUT_MS,
   );

@@ -67,8 +67,9 @@ type Cached = { key: string; result: Review };
 /**
  * Keeps the review between requests, for as long as the viewer runs.
  *
- * A review is stale when the work tree changed - which the corpus watcher reports, and the server
- * passes on through `invalidate` - or when `HEAD` or the base moved without the work tree changing,
+ * A review is stale when the work tree changed - which the corpus watcher reports, or where the work
+ * tree cannot be watched git's status asked on a timer, and the server passes on through
+ * `invalidate` - or when `HEAD` or the base moved without the work tree changing,
  * as a commit, a `reset --soft` or a fetch does. Where the repository is watched, the watcher on
  * git's `HEAD` and refs reports the second too, through `gitMoved`, and a kept review is answered
  * without asking git: that one short process was most of the time a document page took to answer,

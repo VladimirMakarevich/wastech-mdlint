@@ -103,6 +103,33 @@ export function watchGitRefs(
 }
 
 /**
+ * `fs.watch` options with `ignore`, which Node's own typings do not declare yet. A Node too old to
+ * know the option skips it without complaint and watches every folder, as before it existed.
+ */
+type WatchOptionsWithIgnore = {
+  recursive: boolean;
+  ignore: (filename: string) => boolean;
+};
+
+/**
+ * The options the work tree is watched with. Exported for tests.
+ *
+ * `ignore` keeps the watch out of the folders `isRelevantChange` drops. Filtering their events is
+ * not enough on Linux, where Node emulates a recursive watch with one inotify watch per folder and
+ * the per-user limit is shared with every other program: a repository's `node_modules` alone can
+ * hold several times the folders of the rest of the tree, and an editor watching the same checkout
+ * may already spend most of the limit. Over it the watch fails with `ENOSPC`, and a
+ * viewer that cannot watch is one whose pages go stale. With `ignore`, Node never descends into those
+ * folders, so they cost no watch at all.
+ */
+export function workTreeWatchOptions(): WatchOptionsWithIgnore {
+  return {
+    recursive: true,
+    ignore: (filename) => !isRelevantChange(filename.split(path.sep).join("/")),
+  };
+}
+
+/**
  * Watch the repository and report changed repo-relative POSIX paths in batches.
  *
  * Batched because one save is several events: editors write a temp file and rename it over the
@@ -110,13 +137,19 @@ export function watchGitRefs(
  * event can catch it half-written, or not there at all for an instant.
  *
  * Node's recursive `fs.watch` is used directly. On Windows and macOS it is one native subscription
- * for the whole tree; on Linux Node emulates it with one inotify watch per directory, which on a
- * repository with a large `node_modules` can exhaust the per-user watch limit - the known cost of
- * keeping this dependency-free.
+ * for the whole tree; on Linux Node emulates it with one inotify watch per directory, which can
+ * still exhaust the per-user watch limit on a large repository or beside an editor that spends most
+ * of it - the known cost of keeping this dependency-free.
+ *
+ * `onLost` is called, once, when the watch could not start or has stopped, with the reason: from
+ * then on nothing reports a change, and the caller decides how the pages stay current without it.
  */
 export function watchRepository(
   rootDir: string,
-  onChange: (paths: string[]) => void,
+  handlers: {
+    onChange: (paths: string[]) => void;
+    onLost: (error: Error) => void;
+  },
   debounceMs = 120,
 ): () => void {
   const pending = new Set<string>();
@@ -128,12 +161,15 @@ export function watchRepository(
     // against the watched directory's path as given and aborts the whole process on a mismatch - a
     // C assertion no JavaScript handler can catch.
     const watchedDir = realpathSync.native(rootDir);
-    watcher = watch(watchedDir, { recursive: true }, (_event, filename) => {
+    const options: { recursive: boolean } = workTreeWatchOptions();
+    watcher = watch(watchedDir, options, (_event, filename) => {
       // Some platforms omit the name for an event; there is nothing to map it to.
       if (filename === null) {
         return;
       }
       const relPath = filename.split(path.sep).join("/");
+      // Checked here as well as by `ignore`: on Windows and macOS the native watch reports the
+      // whole tree whatever it is given, and a Node without `ignore` reports it everywhere.
       if (!isRelevantChange(relPath)) {
         return;
       }
@@ -142,19 +178,18 @@ export function watchRepository(
       timer = setTimeout(() => {
         const batch = [...pending];
         pending.clear();
-        onChange(batch);
+        handlers.onChange(batch);
       }, debounceMs);
     });
   } catch (error) {
-    process.stderr.write(
-      `wastech-mdlint-viewer: watching for changes is unavailable (${(error as Error).message}); pages will not reload on their own.\n`,
-    );
+    handlers.onLost(error as Error);
     return () => {};
   }
   watcher.on("error", (error) => {
-    process.stderr.write(
-      `wastech-mdlint-viewer: watching for changes stopped (${error.message}); pages will not reload on their own.\n`,
-    );
+    // Closed, so the folders it still watches give their watches back to the system's limit. A batch
+    // already gathered is still delivered: those changes happened.
+    watcher.close();
+    handlers.onLost(error);
   });
   return () => {
     clearTimeout(timer);
