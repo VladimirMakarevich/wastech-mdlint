@@ -20,6 +20,7 @@ import {
   isAllowedHostHeader,
   isForeignRequest,
 } from "./security.js";
+import { withRememberedView } from "./view-memory.js";
 import type { ViewerContext } from "./viewer-context.js";
 
 // The one place every request passes through: the checks that apply to all of them, then the route
@@ -114,7 +115,11 @@ export class ViewerRouter {
       [
         "/changes",
         (request, response, params) =>
-          review.sendChangesPage(request, response, params),
+          review.sendChangesPage(
+            request,
+            response,
+            withRememberedView(request, params),
+          ),
       ],
       [
         "/dashboard",
@@ -218,14 +223,16 @@ export class ViewerRouter {
       ],
       [
         "/doc/",
-        (request, response, rest, params) =>
-          documents.sendDocument(request, response, {
+        (request, response, rest, params) => {
+          const view = withRememberedView(request, params);
+          return documents.sendDocument(request, response, {
             relPath: decodeRequestPath(rest),
-            view: diffViewOf(params),
-            baseline: baselineOf(params),
-            compare: compareOf(params),
+            view: diffViewOf(view),
+            baseline: baselineOf(view),
+            compare: compareOf(view),
             blame: params.get("blame") === "1",
-          }),
+          });
+        },
       ],
       [
         "/folder/",

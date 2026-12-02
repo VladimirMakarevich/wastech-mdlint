@@ -1,10 +1,10 @@
 // The line above a changed document stays pinned under the header while the text scrolls, so a jump
 // to a heading has to land below both - and so does the outline's idea of which section is being
-// read, which it takes from the same scroll padding. The stylesheet assumes the line stands on one
-// row, its height at any width wide enough to pin it; at a narrower one its controls wrap onto a
-// second row and a heading would land under it. This keeps the stylesheet's figure to the line's
-// real height as it changes: wrapping as the window narrows, a baseline switch appearing once a
-// review is marked. Without script the one-row figure still holds wherever the line fits on a row.
+// read, which it takes from the same scroll padding. The stylesheet assumes the line's two rows each
+// stand on one, its height at any width wide enough to pin it; at a narrower one a row wraps and a
+// heading would land under it. This keeps the stylesheet's figure to the line's real height as it
+// changes: wrapping as the window narrows, a message appearing under a refused mark. Without script
+// the two-row figure still holds wherever each row fits.
 
 export function initBannerHeight(): void {
   const banner = document.querySelector<HTMLElement>(

@@ -223,6 +223,11 @@ describe.skipIf(!hasGit)("review marks (requires git on PATH)", () => {
     expect(document.body).toMatch(
       /<div class="changes-banner">[\s\S]*class="review-toggle"/,
     );
+    // The baseline switch is there before any mark, so the line keeps its shape from document to
+    // document; with no version reviewed, its second choice has no address and says why.
+    expect(document.body).toContain(
+      '<a class="segment" aria-disabled="true" data-href="/doc/docs/guide.md?since=review" title="Mark the document as viewed first: this then compares with the version you viewed.">My last review</a>',
+    );
     // An unchanged document has nothing to mark, so its page carries no token.
     expect((await send(target.port, "/doc/README.md")).body).not.toContain(
       "wastech-change-token",
@@ -497,6 +502,9 @@ describe.skipIf(!hasGit)("review marks (requires git on PATH)", () => {
       expect(page).toContain("Changed since your review · +1 −1");
       expect(page).toContain(
         '<span class="review-chip review-chip-changed">Changed since review</span>',
+      );
+      expect(page).toContain(
+        '<a class="segment" href="/doc/docs/guide.md?since=review" data-href="/doc/docs/guide.md?since=review" aria-current="page">My last review</a>',
       );
       expect(page).toMatch(/data-change="changed"[^>]*>The newer text\./);
       const changesPage = (await send(second.port, "/changes?since=review"))

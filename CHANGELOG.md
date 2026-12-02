@@ -6,6 +6,18 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- A changed document's page in the viewer can show only the uncommitted work. The line above its text gains a **Compare** switch, **Branch** or **Uncommitted** (`?compare=uncommitted`); the second marks on the text, in the source diff and in the outline only what is not committed yet (`Modified since the last commit · +1 −1`), and on a document whose changes are all committed says `No uncommitted changes` and marks nothing. A document opened from the Changes page's **Uncommitted** list now opens on that comparison; before, every document page showed the whole branch. **Commits only** stays on the Changes page: the page renders the file on disk, and a comparison ending at the last commit would mark lines that are no longer the ones shown, so a document opened from that list still shows the whole branch and keeps the list in its links.
+- The viewer remembers the last choice of each switch - **Compare**, **From** and **Show** above a document, the comparison and **Compare with** on the Changes page - so a document picked in the tree opens as the last one was left rather than back at the defaults, and the Changes page opens on the last comparison. They are kept in a cookie named after the viewer's port, which the server reads wherever an address names none; an address that names a choice still shows what it names.
+
+### Changed
+
+- The line above a changed document stands on two rows a step apart: what changed, with the **Viewed** box and the link to the Changes page, then the switches, each with a caption - **Compare**, **From** and **Show**. On one wrapping row the switches broke wherever the width ran out, a different place on every document, and nothing said which switch did what.
+- Every switch on the Changes page and above a document names its choice in the address it leads to, the default too (`?compare=branch`, `?diff=rendered`, `?since=base`), since an address without one now means the reader's last choice.
+- **From** (**Base branch** or **Last commit** / **My last review**) is shown above every changed document while review marks are on, not only once the document has been reviewed, so the line keeps its shape from one document to the next. Until the document is marked, **My last review** is faded, says why and cannot be picked; checking **Viewed** makes it available at once.
+- The viewer's comparison switches draw their choices as wide as each other, on the Changes page as above a document.
+
 ## [0.5.0]
 
 Breaking for code that builds a `GitBase` itself: it gains a required `source` - see Changed.

@@ -3,7 +3,13 @@ import { h } from "hastscript";
 
 import type { GitBaseSource, GitChange, TextDiff } from "@wastech-mdlint/core";
 
-import { BASELINES, changesHref, documentViewHref } from "./change-banner.js";
+import {
+  BASELINES,
+  baselineLabel,
+  changesHref,
+  COMPARE_SEGMENTS,
+  documentViewHref,
+} from "./change-banner.js";
 import { plural, renderDiff, stats, statusBadge } from "./change-diff.js";
 import {
   changeCardId,
@@ -121,14 +127,6 @@ export function renderChangesArticle(
   return article;
 }
 
-// The comparisons the switch offers. The whole branch is the default and comes first; each of the
-// other two leaves part of it out - the work not committed yet, or everything already committed.
-const COMPARE_SEGMENTS: readonly (readonly [CompareMode, string])[] = [
-  ["branch", "Branch"],
-  ["commits", "Commits only"],
-  ["uncommitted", "Uncommitted"],
-];
-
 // What the review starts from, named for a sentence: the base branch, or - for uncommitted work -
 // the last commit, which a reader would not recognise as "the base branch".
 function startName(mode: CompareMode): string {
@@ -144,13 +142,13 @@ function renderControls(
 ): Element {
   return h("div.changes-controls", [
     h(
-      "nav.changes-mode.segmented",
+      "nav.changes-mode.segmented.is-even",
       { ariaLabel: "What to compare" },
       COMPARE_SEGMENTS.map(([value, label]) =>
         h(
           "a.segment",
           {
-            href: changesHref(value, baseline),
+            href: changesHref(value, baseline, "compare"),
             ariaCurrent: value === mode ? "page" : undefined,
           },
           label,
@@ -160,18 +158,16 @@ function renderControls(
     reviewed === undefined
       ? undefined
       : h(
-          "nav.changes-since.segmented",
+          "nav.changes-since.segmented.is-even",
           { ariaLabel: "Compare with" },
-          BASELINES.map(([value, label]) =>
+          BASELINES.map(([value]) =>
             h(
               "a.segment",
               {
-                href: changesHref(mode, value),
+                href: changesHref(mode, value, "since"),
                 ariaCurrent: value === baseline ? "page" : undefined,
               },
-              value === "base" && mode === "uncommitted"
-                ? "Last commit"
-                : label,
+              baselineLabel(value, mode),
             ),
           ),
         ),
@@ -364,12 +360,13 @@ function documentCard(
     href:
       review.status === "D"
         ? undefined
-        : documentViewHref(
-            documentHref(review.path),
-            "rendered",
+        : // The view is left to the one the reader chose last, which an address at the default
+          // view stands for; the comparison and the baseline are this page's.
+          documentViewHref(documentHref(review.path), {
+            view: "rendered",
             baseline,
-            shown.mode,
-          ),
+            compare: shown.mode,
+          }),
     oldPath: review.oldPath,
     eager: review.eager,
     note: diff.note,
