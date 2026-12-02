@@ -6,6 +6,16 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.6.1]
+
+### Added
+
+- In `@wastech-mdlint/core`, `GitRepository.workTreeChanges()` lists what the work tree changed against `HEAD` - the entries `changedPaths(head, { worktree: true })` adds for the work tree, from one `git status` - for a host that asks git on a timer rather than watching the files.
+
+### Fixed
+
+- The viewer keeps its Changes current when it cannot watch the repository. On Linux a recursive watch takes one inotify watch per directory from a per-user limit (`fs.inotify.max_user_watches`) that editors watching the same files share. Once that ran out, the watch failed at startup with `ENOSPC` and the terminal said so in one line. Until a restart, the Changes page, the tree's change marks and a document's **Branch** and **Uncommitted** comparisons then kept showing the repository as it was when the viewer started, so a document edited afterwards never appeared. The viewer now spends no watch on the directories inside `node_modules` and `.git`, on a Node whose `fs.watch` takes the `ignore` option. When the watch still fails, at start or later, the viewer asks `git status` every two seconds instead, so pages and the Changes section keep up within that, except for files git ignores. The terminal says why the watch failed and, for `ENOSPC`, which limit to raise.
+
 ## [0.6.0]
 
 ### Added
@@ -216,7 +226,8 @@ First public release. Published manually and carries no provenance attestation; 
 - Windows, macOS, and Linux are all supported: paths in public output are normalized to repository-relative POSIX form, ordering uses a code-point comparator rather than locale collation, and every product file is written through an atomic temp-and-rename path so a failed write cannot truncate an existing file.
 - All analysis is local. No external HTTP link checking, no link cache, no remote schema resolution, and no install-time file writes.
 
-[unreleased]: https://github.com/VladimirMakarevich/wastech-mdlint/compare/v0.6.0...HEAD
+[unreleased]: https://github.com/VladimirMakarevich/wastech-mdlint/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/VladimirMakarevich/wastech-mdlint/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/VladimirMakarevich/wastech-mdlint/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/VladimirMakarevich/wastech-mdlint/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/VladimirMakarevich/wastech-mdlint/compare/v0.4.0...v0.4.1
