@@ -6,6 +6,8 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.6.0]
+
 ### Added
 
 - A changed document's page in the viewer can show only the uncommitted work. The line above its text gains a **Compare** switch, **Branch** or **Uncommitted** (`?compare=uncommitted`); the second marks on the text, in the source diff and in the outline only what is not committed yet (`Modified since the last commit · +1 −1`), and on a document whose changes are all committed says `No uncommitted changes` and marks nothing. A document opened from the Changes page's **Uncommitted** list now opens on that comparison; before, every document page showed the whole branch. **Commits only** stays on the Changes page: the page renders the file on disk, and a comparison ending at the last commit would mark lines that are no longer the ones shown, so a document opened from that list still shows the whole branch and keeps the list in its links.
@@ -214,7 +216,8 @@ First public release. Published manually and carries no provenance attestation; 
 - Windows, macOS, and Linux are all supported: paths in public output are normalized to repository-relative POSIX form, ordering uses a code-point comparator rather than locale collation, and every product file is written through an atomic temp-and-rename path so a failed write cannot truncate an existing file.
 - All analysis is local. No external HTTP link checking, no link cache, no remote schema resolution, and no install-time file writes.
 
-[unreleased]: https://github.com/VladimirMakarevich/wastech-mdlint/compare/v0.5.0...HEAD
+[unreleased]: https://github.com/VladimirMakarevich/wastech-mdlint/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/VladimirMakarevich/wastech-mdlint/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/VladimirMakarevich/wastech-mdlint/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/VladimirMakarevich/wastech-mdlint/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/VladimirMakarevich/wastech-mdlint/compare/v0.3.0...v0.4.0
