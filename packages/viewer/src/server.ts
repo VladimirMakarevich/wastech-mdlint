@@ -24,6 +24,11 @@ import {
 import { defaultStateDir } from "./state-dir.js";
 import { type ViewerContext, viewerContext } from "./viewer-context.js";
 import { watchGitRefs, watchRepository } from "./watch.js";
+import {
+  POLL_INTERVAL_MS,
+  pollWorkTree,
+  type WorkTreePoll,
+} from "./work-tree-poll.js";
 
 // Starting the viewer: loading the corpus and its review, building the state every route shares,
 // keeping it current as the repository changes, and listening. Every request goes to the router.
@@ -50,6 +55,10 @@ export type ViewerOptions = {
   // Where review marks are kept: the platform's state directory unless `--state-dir` names another.
   // Tests that mark name a temporary one, so a test run never writes to the machine's own marks.
   stateDir?: string;
+  // Watches the work tree. Replaced in tests, so a test can make the watch fail the way it does on a
+  // machine out of file watchers, which no test can bring about for real without starving every
+  // other program on it.
+  watchFiles?: typeof watchRepository;
 };
 
 export type RunningViewer = {
@@ -90,7 +99,9 @@ export async function startViewer(
   const ctx = createContext(options, corpus, changes);
   const bound: BoundAddress = { host: options.host, port: options.port };
   const router = new ViewerRouter(ctx, bound);
-  const stopWatching = options.watch ? watchCorpus(ctx) : () => {};
+  const stopWatching = options.watch
+    ? watchCorpus(ctx, options.watchFiles ?? watchRepository)
+    : async () => {};
   const stopWatchingRefs = options.watch ? watchRefs(ctx) : () => {};
 
   const server = createServer((request, response) => {
@@ -133,7 +144,9 @@ export async function startViewer(
     notices,
     async close() {
       clearImmediate(initialLint);
-      stopWatching();
+      // Awaited, so no git started by the fallback poll still runs in the repository: on Windows a
+      // directory a process is working in cannot be removed.
+      await stopWatching();
       stopWatchingRefs();
       ctx.events.close();
       await router.close();
@@ -200,10 +213,14 @@ function openReviewStore(
 
 // Watches the work tree and applies what changed to the corpus. Changes are applied one batch at a
 // time, in order: two overlapping updates could otherwise finish out of order and leave the older
-// corpus in place.
-function watchCorpus(ctx: ViewerContext): () => void {
+// corpus in place. Where the watch cannot start or stops, git is asked instead, and what it reports
+// goes through the same queue.
+function watchCorpus(
+  ctx: ViewerContext,
+  watchFiles: typeof watchRepository,
+): () => Promise<void> {
   let updates = Promise.resolve();
-  return watchRepository(ctx.corpus.rootDir, (paths) => {
+  const apply = (paths: readonly string[]): Promise<void> => {
     updates = updates
       .then(() => applyChanges(ctx, paths))
       .catch((error: unknown) => {
@@ -211,7 +228,51 @@ function watchCorpus(ctx: ViewerContext): () => void {
           `wastech-mdlint-viewer: could not apply changes: ${(error as Error).message}\n`,
         );
       });
+    return updates;
+  };
+  let poll: WorkTreePoll | undefined;
+  const stop = watchFiles(ctx.corpus.rootDir, {
+    onChange: (paths) => {
+      void apply(paths);
+    },
+    onLost: (error) => {
+      poll = pollInsteadOfWatching(ctx, error, apply);
+    },
   });
+  return async () => {
+    stop();
+    await poll?.stop();
+    await updates;
+  };
+}
+
+// The watch is gone, and with it every report of an edit: the corpus and the review kept from before
+// would stay as they are for as long as the viewer runs, the review saying nothing is uncommitted
+// while git lists edits. In a git work tree, git is asked on a timer instead; elsewhere there is
+// nothing to ask, and the terminal says so. Either way it says why, since the cause is usually the
+// machine's rather than the viewer's.
+function pollInsteadOfWatching(
+  ctx: ViewerContext,
+  error: Error,
+  apply: (paths: readonly string[]) => Promise<void>,
+): WorkTreePoll | undefined {
+  // On Linux every recursive watch spends one inotify watch per folder from a per-user limit that
+  // editors and other watchers share; it is the usual reason, and one the user can fix.
+  const hint =
+    (error as NodeJS.ErrnoException).code === "ENOSPC"
+      ? " The system's limit on file watchers is reached (on Linux, fs.inotify.max_user_watches, shared with editors watching the same files); raising it lets the viewer watch again."
+      : "";
+  const git = ctx.git;
+  if (git === undefined) {
+    process.stderr.write(
+      `wastech-mdlint-viewer: cannot watch for changes (${error.message}); pages will not reload on their own.${hint}\n`,
+    );
+    return undefined;
+  }
+  process.stderr.write(
+    `wastech-mdlint-viewer: cannot watch for changes (${error.message}); asking git for them every ${String(POLL_INTERVAL_MS / 1000)} s instead, which misses files git ignores.${hint}\n`,
+  );
+  return pollWorkTree(git, ctx.corpus.rootDir, apply);
 }
 
 async function applyChanges(

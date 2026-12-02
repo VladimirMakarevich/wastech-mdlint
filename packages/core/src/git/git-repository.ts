@@ -3,6 +3,11 @@ import path from "node:path";
 
 import { compareStrings } from "../deterministic-sort.js";
 import {
+  composeChanges,
+  parseNameStatus,
+  parseStatusPorcelain,
+} from "./change-list.js";
+import {
   GitCommandError,
   gitEnvironment,
   type GitInvocation,
@@ -566,30 +571,58 @@ export class GitRepository {
     ]);
     const committed = parseNameStatus(committedOutput.stdout.toString("utf8"));
 
-    let changes = committed;
-    if (options.worktree) {
-      // The work tree through `status` rather than `diff <commit>`. Porcelain `diff` rewrites
-      // `.git/index` whenever it finds files whose stat changed but whose content did not, and
-      // `GIT_OPTIONAL_LOCKS=0` does not stop it; `status` is the command that variable is defined
-      // for, comparing content in memory and writing nothing. It reports `HEAD` to the work tree, so
-      // the two halves are composed into one comparison from `from`.
-      const statusOutput = await this.mustRun([
-        "status",
-        "--porcelain=v1",
-        "-z",
-        "--untracked-files=all",
-        "--ignore-submodules=all",
-        "--find-renames",
-        ...pathspec,
-      ]);
-      changes = composeChanges(
-        committed,
-        parseStatusPorcelain(statusOutput.stdout.toString("utf8")),
-      );
-    }
+    // `status` reports `HEAD` to the work tree, so the two halves are composed into one comparison
+    // from `from`.
+    const changes = options.worktree
+      ? composeChanges(committed, await this.statusChanges(pathspec))
+      : committed;
 
     const toRoot = (topLevel: string) =>
       this.fromTopLevel(topLevel) ?? outside.get(topLevel);
+    return this.toRootChanges(changes, toRoot);
+  }
+
+  /**
+   * The paths under the host root that differ between `HEAD` and the work tree - staged or not, and
+   * untracked files git does not ignore - sorted by path. The work-tree half of `changedPaths` on its
+   * own: one `status`, with no commit to name, so it also answers before the first commit. For a host
+   * that cannot watch the files and asks git, on a timer, what changed instead - which is why it
+   * spends no process on the committed half, whose answer from `HEAD` to `HEAD` is always empty.
+   */
+  async workTreeChanges(): Promise<GitChange[]> {
+    const changes = await this.statusChanges(
+      this.prefix === "" ? [] : ["--", this.prefix],
+    );
+    return this.toRootChanges(changes, (topLevel) =>
+      this.fromTopLevel(topLevel),
+    );
+  }
+
+  // The work tree through `status` rather than `diff <commit>`. Porcelain `diff` rewrites
+  // `.git/index` whenever it finds files whose stat changed but whose content did not, and
+  // `GIT_OPTIONAL_LOCKS=0` does not stop it; `status` is the command that variable is defined for,
+  // comparing content in memory and writing nothing. Paths are top-level-relative, as git prints them.
+  private async statusChanges(
+    pathspec: readonly string[],
+  ): Promise<GitChange[]> {
+    const statusOutput = await this.mustRun([
+      "status",
+      "--porcelain=v1",
+      "-z",
+      "--untracked-files=all",
+      "--ignore-submodules=all",
+      "--find-renames",
+      ...pathspec,
+    ]);
+    return parseStatusPorcelain(statusOutput.stdout.toString("utf8"));
+  }
+
+  // Top-level-relative changes restated for the host root by `toRoot`, those it cannot see dropped,
+  // sorted by path.
+  private toRootChanges(
+    changes: readonly GitChange[],
+    toRoot: (topLevel: string) => string | undefined,
+  ): GitChange[] {
     return changes
       .map((change) => fromTopLevelChange(change, toRoot))
       .filter((change): change is GitChange => change !== undefined)
@@ -817,170 +850,6 @@ function fromTopLevelChange(
   return oldPath === undefined ? undefined : { status: "D", path: oldPath };
 }
 
-/**
- * Parse `status --porcelain=v1 -z` into changes from `HEAD` to the work tree. Each entry is `XY`
- * - `X` the index against `HEAD`, `Y` the work tree against the index - a space and a path; a
- * rename or a copy adds the source path as the next field. Only what the two columns mean together
- * matters here: whether the path exists at `HEAD`, whether it exists on disk, and where it came from.
- */
-export function parseStatusPorcelain(text: string): GitChange[] {
-  const fields = text.split("\0");
-  const changes: GitChange[] = [];
-  let index = 0;
-  while (index < fields.length) {
-    const entry = fields[index] ?? "";
-    if (entry.length < 4) {
-      break;
-    }
-    const x = entry[0];
-    const y = entry[1];
-    const filePath = entry.slice(3);
-    const renamedOrCopied = x === "R" || x === "C" || y === "R" || y === "C";
-    const source = renamedOrCopied ? (fields[index + 1] ?? "") : undefined;
-    index += renamedOrCopied ? 2 : 1;
-
-    const change = statusChange(`${x ?? " "}${y ?? " "}`, filePath, source);
-    if (change !== undefined) {
-      changes.push(change);
-    }
-  }
-  return changes;
-}
-
-function statusChange(
-  xy: string,
-  filePath: string,
-  source: string | undefined,
-): GitChange | undefined {
-  const untrackedOrUnmerged = untrackedOrUnmergedChange(xy, filePath);
-  if (untrackedOrUnmerged !== undefined) {
-    return untrackedOrUnmerged;
-  }
-  const deletedOnDisk = xy[1] === "D";
-  if (source !== undefined) {
-    // A copy leaves its source in place, so only the new path is a change.
-    if (xy.includes("C")) {
-      return deletedOnDisk ? undefined : { status: "A", path: filePath };
-    }
-    return deletedOnDisk
-      ? { status: "D", path: source }
-      : { status: "R", path: filePath, oldPath: source };
-  }
-  if (xy.startsWith("A") || xy[1] === "A") {
-    // Staged as new, then removed from disk: it never existed at either end.
-    return deletedOnDisk ? undefined : { status: "A", path: filePath };
-  }
-  if (xy.startsWith("D") || deletedOnDisk) {
-    return { status: "D", path: filePath };
-  }
-  return { status: "M", path: filePath };
-}
-
-// The change for an untracked path or an unmerged one, or undefined for any other status code.
-function untrackedOrUnmergedChange(
-  xy: string,
-  filePath: string,
-): GitChange | undefined {
-  if (xy === "??") {
-    return { status: "A", path: filePath };
-  }
-  // Unmerged paths, by which side has the file: deleted on both sides is gone; added only by the
-  // other side, or deleted by ours, is absent at `HEAD` and present on disk; the rest exist at both.
-  if (xy === "DD") {
-    return { status: "D", path: filePath };
-  }
-  if (xy === "UA" || xy === "DU") {
-    return { status: "A", path: filePath };
-  }
-  if (xy.includes("U") || xy === "AA") {
-    return { status: "M", path: filePath };
-  }
-  return undefined;
-}
-
-/**
- * Compose two consecutive change lists - `first` from snapshot A to B, `second` from B to C - into
- * the changes from A to C, following each path back through both: a rename in one and a rename of
- * the result in the other is one rename, an addition later deleted is nothing, a deletion and a
- * re-creation at the same path is a modification.
- *
- * A path changed in `first` and changed back in `second` still reads as modified: telling that
- * apart takes the texts, which the diff of the two texts settles anyway.
- */
-export function composeChanges(
-  first: readonly GitChange[],
-  second: readonly GitChange[],
-): GitChange[] {
-  // For each side: every path it touches at its newer snapshot, mapped to the path it came from at
-  // the older one (`null` when it was added), and the older paths that no longer exist.
-  const side = (changes: readonly GitChange[]) => {
-    const origin = new Map<string, string | null>();
-    const gone = new Set<string>();
-    for (const change of changes) {
-      if (change.status === "D") {
-        gone.add(change.path);
-      } else if (change.status === "R" && change.oldPath !== undefined) {
-        origin.set(change.path, change.oldPath);
-        gone.add(change.oldPath);
-      } else {
-        origin.set(change.path, change.status === "A" ? null : change.path);
-      }
-    }
-    return { origin, gone };
-  };
-  const early = side(first);
-  const late = side(second);
-  const originAtStart = (middle: string | null): string | null => {
-    if (middle === null) {
-      return null;
-    }
-    return early.origin.has(middle)
-      ? (early.origin.get(middle) ?? null)
-      : middle;
-  };
-
-  const result = new Map<string, GitChange>();
-  const reached = new Set<string>();
-  const endPaths = new Set([
-    ...late.origin.keys(),
-    ...[...early.origin.keys()].filter((middle) => !late.gone.has(middle)),
-  ]);
-  for (const end of endPaths) {
-    const middle = late.origin.has(end) ? (late.origin.get(end) ?? null) : end;
-    const start = originAtStart(middle);
-    if (start === null) {
-      result.set(end, { status: "A", path: end });
-      continue;
-    }
-    reached.add(start);
-    result.set(
-      end,
-      start === end
-        ? { status: "M", path: end }
-        : { status: "R", path: end, oldPath: start },
-    );
-  }
-
-  const removedAtStart = new Set([
-    ...early.gone,
-    ...[...late.gone].map(originAtStart),
-  ]);
-  for (const start of removedAtStart) {
-    if (start === null || reached.has(start)) {
-      continue;
-    }
-    const addedThere = result.get(start);
-    // Removed and then created again at the same path: it exists at both ends, so it changed.
-    result.set(
-      start,
-      addedThere?.status === "A"
-        ? { status: "M", path: start }
-        : { status: "D", path: start },
-    );
-  }
-  return [...result.values()];
-}
-
 // The calendar date of a commit time, in UTC: the same answer on every machine, whatever its zone.
 function isoDate(seconds: number): string {
   return Number.isFinite(seconds)
@@ -1043,45 +912,4 @@ export function parseBlamePorcelain(text: string): (BlameLine | undefined)[] {
     }
   }
   return lines;
-}
-
-// A one-letter name-status other than a rename or a copy: an addition, a deletion, or - for every
-// other letter, a type change included - a modification.
-function addedDeletedOrModified(kind: string | undefined): "A" | "D" | "M" {
-  if (kind === "A" || kind === "D") {
-    return kind;
-  }
-  return "M";
-}
-
-/**
- * Parse `diff --name-status -z`: a status, then one path, or two for a rename or a copy (old, new).
- * Paths are as git printed them, relative to the work tree's top level.
- */
-export function parseNameStatus(text: string): GitChange[] {
-  const fields = text.split("\0");
-  const changes: GitChange[] = [];
-  let index = 0;
-  while (index < fields.length) {
-    const status = fields[index] ?? "";
-    if (status === "") {
-      break;
-    }
-    const kind = status[0];
-    if (kind === "R" || kind === "C") {
-      const oldPath = fields[index + 1] ?? "";
-      const newPath = fields[index + 2] ?? "";
-      changes.push(
-        kind === "R"
-          ? { status: "R", path: newPath, oldPath }
-          : { status: "A", path: newPath },
-      );
-      index += 3;
-      continue;
-    }
-    const filePath = fields[index + 1] ?? "";
-    changes.push({ status: addedDeletedOrModified(kind), path: filePath });
-    index += 2;
-  }
-  return changes;
 }
