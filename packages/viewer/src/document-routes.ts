@@ -16,10 +16,14 @@ import {
 
 import { blameAnnotator } from "./blame.js";
 import {
+  type BannerChanges,
   type BannerReview,
   type DiffView,
+  type DocumentCompare,
+  documentCompareOf,
   historyDetails,
   renderChangeBanner,
+  shownBaseline,
 } from "./change-banner.js";
 import { renderDiff, renderHunkTemplate } from "./change-diff.js";
 import type { CompareMode, DocumentReview } from "./changes.js";
@@ -77,8 +81,9 @@ export type DocumentRequest = {
   relPath: string | undefined;
   view: DiffView;
   baseline: Baseline;
-  // The Changes page's comparison the reader came from. The page shows the branch's changes
-  // whichever it is; it only keeps it in its links, so the way back returns to the same list.
+  // The comparison asked for: named in the address, or the one the reader chose last. The page shows
+  // the whole branch or the uncommitted work; commits only, which the Changes page can pass on, is
+  // shown as the whole branch and kept in the page's links, so the way back returns to the same list.
   compare: CompareMode;
   blame: boolean;
 };
@@ -89,8 +94,9 @@ type ShownDocument = DocumentRequest & {
   relPath: string;
   document: ParsedDocument;
   annotate: LineAnnotator | undefined;
-  // The work tree's review of this document, when it has changes to show.
-  branchReview: DocumentReview | undefined;
+  // What the page shows of the document's changes, when the branch or its uncommitted work changed
+  // it; `undefined` leaves the page as an unchanged document's.
+  changes: BannerChanges | undefined;
   reviewed: BannerReview | undefined;
 };
 
@@ -159,25 +165,66 @@ export class DocumentRoutes {
   }
 
   /**
-   * The review of a document page's own changes, or `undefined` when it has none to show. Always the
-   * work-tree review: the page renders the file on disk, and only that review's line numbers are its
-   * lines. Its head text is compared with the text being rendered, so a page requested between a
-   * save reaching the corpus and the review being rebuilt is never marked from the other text.
+   * One comparison's review of a document page's own changes: `entry` when it has changes to show,
+   * `problem` - git's reason - when the comparison could not be made at all, which a page must not
+   * report as a document with no changes. Both comparisons a page shows end at the work tree: the
+   * page renders the file on disk, and only such a review's line numbers are its lines. Its head
+   * text is compared with the text being rendered, so a page requested between a save reaching the
+   * corpus and the review being rebuilt is never marked from the other text.
    */
   private async reviewOf(
     document: ParsedDocument,
-  ): Promise<DocumentReview | undefined> {
+    compare: DocumentCompare,
+  ): Promise<{ entry?: DocumentReview; problem?: string }> {
     if (this.ctx.changes === undefined) {
-      return undefined;
+      return {};
     }
-    const review = await this.ctx.changes.review("branch");
+    const review = await this.ctx.changes.review(compare);
     if ("available" in review) {
-      return undefined;
+      return { problem: review.message };
     }
-    return review.documents.find(
-      (entry) =>
-        entry.path === document.path && entry.headText === document.content,
+    const entry = review.documents.find(
+      (candidate) =>
+        candidate.path === document.path &&
+        candidate.headText === document.content,
     );
+    return entry === undefined ? {} : { entry };
+  }
+
+  /**
+   * What the page shows of a document's changes on the comparison asked for, or `undefined` where
+   * neither the branch nor its uncommitted work changed it. A document the branch changed only in
+   * its commits still has its line on the uncommitted comparison - saying it has no uncommitted
+   * changes - so the switch back to the branch stays where the reader is.
+   */
+  private async changesOf(
+    document: ParsedDocument,
+    asked: CompareMode,
+  ): Promise<BannerChanges | undefined> {
+    const compare = documentCompareOf(asked);
+    const branch = (await this.reviewOf(document, "branch")).entry;
+    const shown =
+      compare === "branch"
+        ? { entry: branch }
+        : await this.reviewOf(document, "uncommitted");
+    const review = shown.entry;
+    const problem =
+      shown.problem === undefined
+        ? {}
+        : {
+            problem: `The uncommitted work cannot be compared: ${shown.problem}`,
+          };
+    if (branch !== undefined) {
+      return {
+        compare,
+        review,
+        ...problem,
+        marked: { review: branch, compare: "branch" },
+      };
+    }
+    return review === undefined
+      ? undefined
+      : { compare, review, marked: { review, compare } };
   }
 
   /**
@@ -259,20 +306,29 @@ export class DocumentRoutes {
       asked.blame && git !== undefined
         ? await this.blameOf(git, relPath, document.content)
         : undefined;
-    const branchReview = await this.reviewOf(document);
+    const changes = await this.changesOf(document, asked.compare);
     const shown: ShownDocument = {
       ...asked,
       relPath,
       document,
       annotate,
-      branchReview,
-      reviewed: await this.bannerReviewOf(branchReview, asked.baseline),
+      changes,
+      reviewed: await this.bannerReviewOf(
+        changes?.marked.review,
+        asked.baseline,
+      ),
     };
     const { params, introChanged } = await this.documentBody(shown);
     sendHtml(
       response,
       200,
-      await this.ctx.page(this.withReviewParts(params, shown, introChanged)),
+      await this.ctx.page({
+        ...this.withReviewParts(params, shown, introChanged),
+        // Only where the page has the switches: elsewhere none of the choices changes what it shows.
+        ...(changes === undefined
+          ? {}
+          : { viewChoices: viewQuery(asked).toString() }),
+      }),
       request.method === "HEAD",
     );
   }
@@ -296,6 +352,7 @@ export class DocumentRoutes {
               on: shown.annotate !== undefined,
               href: documentPageHref(relPath, {
                 ...shown,
+                baseline: shownBaseline(shown.reviewed),
                 blame: !shown.blame,
               }),
             },
@@ -308,17 +365,18 @@ export class DocumentRoutes {
   private async documentBody(
     shown: ShownDocument,
   ): Promise<{ params: PageBody; introChanged: boolean }> {
-    const { document, view, annotate, branchReview, reviewed } = shown;
-    // What the page marks: the branch's changes, or the changes since the reader's last review when
-    // the page compares with that and the reviewed text is still kept.
-    const review = reviewed?.since ?? branchReview;
+    const { document, view, annotate, changes, reviewed } = shown;
+    // What the page marks: the comparison's changes, or the changes since the reader's last review
+    // when the page compares with that and the reviewed text is still kept.
+    const review = reviewed?.since ?? changes?.review;
     const shared = {
       ...this.commonParams(shown),
-      localGraphChanges: review !== undefined && view !== "off",
+      localGraphChanges:
+        review !== undefined && view !== "off" ? changes?.compare : undefined,
       changeBanner:
-        branchReview === undefined
+        changes === undefined
           ? undefined
-          : renderChangeBanner(branchReview, view, shown.compare, reviewed),
+          : renderChangeBanner(changes, view, shown.compare, reviewed),
     };
     if (review !== undefined && view === "source") {
       // The diff takes the article's place. The outline is left out with the rendered text, since
@@ -378,11 +436,15 @@ export class DocumentRoutes {
     shown: ShownDocument,
     introChanged: boolean,
   ): PageBody {
-    const { branchReview, reviewed } = shown;
+    const { changes, reviewed } = shown;
     const sectionMarks =
-      reviewed === undefined || branchReview === undefined
+      reviewed === undefined || changes === undefined
         ? undefined
-        : { path: branchReview.path, marks: reviewed.sections };
+        : {
+            path: changes.marked.review.path,
+            marks: reviewed.sections,
+            compare: changes.marked.compare,
+          };
     const introduction =
       params.headings === undefined
         ? undefined
@@ -552,30 +614,32 @@ async function sourceArticle(
 // page's comparison the reader came from, and blame.
 function documentPageHref(
   relPath: string,
-  {
-    view,
-    baseline,
-    compare,
-    blame,
-  }: Pick<DocumentRequest, "view" | "baseline" | "compare" | "blame">,
+  shown: Pick<DocumentRequest, "view" | "baseline" | "compare" | "blame"> & {
+    changes: BannerChanges | undefined;
+  },
 ): string {
-  const params = new URLSearchParams();
-  if (view !== "rendered") {
-    params.set("diff", view);
-  }
-  if (baseline === "review") {
-    params.set("since", "review");
-  }
-  if (compare !== "branch") {
-    params.set("compare", compare);
-  }
-  if (blame) {
+  // On a changed document every choice is named, as the line above its text names them, so the
+  // switch keeps this page's choices rather than picking up whatever another tab made the remembered
+  // ones since; on an unchanged one none of them changes what the page shows.
+  const params =
+    shown.changes === undefined ? new URLSearchParams() : viewQuery(shown);
+  if (shown.blame) {
     params.set("blame", "1");
   }
   const query = params.toString();
   return query === ""
     ? documentHref(relPath)
     : `${documentHref(relPath)}?${query}`;
+}
+
+// The three choices a document page was asked for, as an address query, in the order every link
+// names them.
+function viewQuery({
+  view,
+  baseline,
+  compare,
+}: Pick<DocumentRequest, "view" | "baseline" | "compare">): URLSearchParams {
+  return new URLSearchParams({ diff: view, since: baseline, compare });
 }
 
 /**

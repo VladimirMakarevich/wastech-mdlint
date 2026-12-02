@@ -87,7 +87,7 @@ async function start(
 // A mark request exactly as the page script sends one.
 function post(
   target: Viewer,
-  route: "mark" | "reset",
+  route: "mark" | "reset" | "section",
   body: unknown,
   headers: Record<string, string> = {},
 ): Promise<Response> {
@@ -222,6 +222,11 @@ describe.skipIf(!hasGit)("review marks (requires git on PATH)", () => {
     expect(document.body).toContain('<meta name="wastech-change-token"');
     expect(document.body).toMatch(
       /<div class="changes-banner">[\s\S]*class="review-toggle"/,
+    );
+    // The baseline switch is there before any mark, so the line keeps its shape from document to
+    // document; with no version reviewed, its second choice has no address and says why.
+    expect(document.body).toContain(
+      '<a class="segment" aria-disabled="true" data-href="/doc/docs/guide.md?diff=rendered&#x26;since=review&#x26;compare=branch" title="Mark the document as viewed first: this then compares with the version you viewed.">My last review</a>',
     );
     // An unchanged document has nothing to mark, so its page carries no token.
     expect((await send(target.port, "/doc/README.md")).body).not.toContain(
@@ -384,6 +389,48 @@ describe.skipIf(!hasGit)("review marks (requires git on PATH)", () => {
     });
   });
 
+  // A section's mark names the review its page made the marks from, and is looked up there, as a
+  // whole document's mark is. The branch put this document's second section back as the base held
+  // it, without a commit: the uncommitted review holds the text on disk, so the section the page
+  // showed is found there, while the commits-only review holds the committed text, where that
+  // section reads otherwise and the mark is refused.
+  it("looks a section up in the review its mark names", async () => {
+    const own = await makeRepo();
+    const base = "# Notes\n\n## One\n\nFirst.\n\n## Two\n\nSecond.\n";
+    await own.write("docs/notes.md", base);
+    own.commit("base");
+    own.git("checkout", "-q", "-b", "feature");
+    await own.write("docs/notes.md", base.replace("Second.", "Changed."));
+    own.commit("feature work");
+    await own.write("docs/notes.md", base);
+
+    const target = await start(own.repo, await stateDir(), own.env);
+    running.push(target);
+    const page = (
+      await send(target.port, "/doc/docs/notes.md?compare=uncommitted")
+    ).body;
+    const two =
+      /<button class="section-mark"[^>]*data-section="two" data-hash="([0-9a-f]{64})" data-compare="branch">/.exec(
+        page,
+      )?.[1];
+    expect(two).toBeDefined();
+    const mark = (compare: string) =>
+      post(target, "section", {
+        path: "docs/notes.md",
+        section: "two",
+        hash: two,
+        reviewed: true,
+        compare,
+      });
+    const uncommitted = await mark("uncommitted");
+    expect(uncommitted.status).toBe(200);
+    expect(JSON.parse(uncommitted.body)).toMatchObject({
+      status: "saved",
+      section: { key: "two", status: "reviewed" },
+    });
+    expect((await mark("commits")).status).toBe(409);
+  });
+
   // The uncommitted comparison starts after the commit that renamed a document, so it lists the
   // document under its new name alone. Its marks under the old name must still count there, or one
   // document reads as not reviewed in one comparison and as changed since review in the other - and
@@ -497,6 +544,9 @@ describe.skipIf(!hasGit)("review marks (requires git on PATH)", () => {
       expect(page).toContain("Changed since your review · +1 −1");
       expect(page).toContain(
         '<span class="review-chip review-chip-changed">Changed since review</span>',
+      );
+      expect(page).toContain(
+        '<a class="segment" href="/doc/docs/guide.md?diff=rendered&#x26;since=review&#x26;compare=branch" data-href="/doc/docs/guide.md?diff=rendered&#x26;since=review&#x26;compare=branch" aria-current="page">My last review</a>',
       );
       expect(page).toMatch(/data-change="changed"[^>]*>The newer text\./);
       const changesPage = (await send(second.port, "/changes?since=review"))
@@ -656,7 +706,7 @@ describe.skipIf(!hasGit)("section marks (requires git on PATH)", () => {
       const page = (await send(target.port, "/doc/docs/guide.md")).body;
       const buttons = [
         ...page.matchAll(
-          /<button class="section-mark" type="button" hidden aria-pressed="false" aria-label="[^"]*" title="Not viewed yet" data-path="docs\/guide\.md" data-section="([a-z]*)" data-hash="([0-9a-f]{64})">/g,
+          /<button class="section-mark" type="button" hidden aria-pressed="false" aria-label="[^"]*" title="Not viewed yet" data-path="docs\/guide\.md" data-section="([a-z]*)" data-hash="([0-9a-f]{64})" data-compare="branch">/g,
         ),
       ].map((match) => ({ section: match[1]!, hash: match[2]! }));
       // The text before the first section has no heading, so the outline gives it an entry of its
@@ -671,7 +721,8 @@ describe.skipIf(!hasGit)("section marks (requires git on PATH)", () => {
       );
       const [introButton, ...headed] = buttons;
 
-      const sectionPost = (body: unknown) =>
+      // Sent as the page script sends it, naming the review the page made the marks from.
+      const sectionPost = (body: Record<string, unknown>, compare = "branch") =>
         send(target.port, "/api/review/section", {
           method: "POST",
           headers: {
@@ -679,8 +730,20 @@ describe.skipIf(!hasGit)("section marks (requires git on PATH)", () => {
             "Content-Type": "application/json",
             "X-Wastech-Viewer-Token": target.token,
           },
-          body: JSON.stringify(body),
+          body: JSON.stringify(compare === "" ? body : { ...body, compare }),
         });
+      // A section is looked up in the review its page named, so a request that names none is
+      // refused rather than guessed at.
+      const unnamed = await sectionPost(
+        {
+          path: "docs/guide.md",
+          section: "use",
+          hash: buttons.find((button) => button.section === "use")!.hash,
+          reviewed: true,
+        },
+        "",
+      );
+      expect(unnamed.status).toBe(400);
       const stale = await sectionPost({
         path: "docs/guide.md",
         section: "use",

@@ -6,6 +6,21 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- A changed document's page in the viewer can show only the uncommitted work. The line above its text gains a **Compare** switch, **Branch** or **Uncommitted** (`?compare=uncommitted`); the second marks on the text, in the source diff and in the outline only what is not committed yet (`Modified since the last commit · +1 −1`), and on a document whose changes are all committed says `No uncommitted changes` and marks nothing. A document opened from the Changes page's **Uncommitted** list now opens on that comparison; before, every document page showed the whole branch. **Commits only** stays on the Changes page: the page renders the file on disk, and a comparison ending at the last commit would mark lines that are no longer the ones shown, so a document opened from that list still shows the whole branch and keeps the list in its links.
+- The viewer remembers the last choice made on each switch - **Compare**, **From** and **Show** above a document, **Compare** and **From** on the Changes page - so a document picked in the tree opens as the last one was left rather than back at the defaults, and the Changes page opens on the last comparison. They are kept in a cookie named after the repository, which the server reads wherever an address names none, so they follow the repository whatever port the viewer starts on. A choice is remembered when its switch is clicked; an address that names a choice, such as a shared link, still shows what it names without changing what is remembered.
+
+### Changed
+
+- The line above a changed document stands on two rows a step apart: what changed, with the **Viewed** box and the link to the Changes page, then the switches, each with a caption - **Compare**, **From** and **Show**. On one wrapping row the switches broke wherever the width ran out, a different place on every document, and nothing said which switch did what.
+- Every link the Changes page and a changed document's page draw to themselves, to a document from their switches and back to the Changes page names all their choices, the defaults too (`?diff=rendered&since=base&compare=branch`), since an address without one now means the reader's last choice; once such a page has opened, its script writes the choices it shows into its own address, so a reload and `n` / `p` keep them when another tab changes the remembered ones.
+- The viewer's baseline switch is called **From** on the Changes page too, where it was **Compare with**, and the switches' accessible names are their captions.
+- The small graph beside a document shown on **Uncommitted** marks only the uncommitted work's changes, and `/api/neighbors` and `/api/graph` take `compare=uncommitted` beside `changes=1`. A section marked from a document's outline names the comparison its page made the marks from (`compare`), as a whole document's mark does, and a request without it is refused.
+- `n` and `p` from a document the list leaves out - one with no uncommitted changes, opened on that comparison - open the list's first and last document left to review.
+- **From** (**Base branch** or **Last commit** / **My last review**) is shown above every changed document while review marks are on, not only once the document has been reviewed, so the line keeps its shape from one document to the next. Until the document is marked, **My last review** is faded, says why and cannot be picked; checking **Viewed** makes it available at once.
+- The viewer's comparison switches draw their choices as wide as each other, on the Changes page as above a document.
+
 ## [0.5.0]
 
 Breaking for code that builds a `GitBase` itself: it gains a required `source` - see Changed.

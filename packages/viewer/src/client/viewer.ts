@@ -22,6 +22,7 @@ import { initReview } from "./review.js";
 import { initSearch } from "./search.js";
 import { initSourceLines } from "./source-lines.js";
 import { initThemeToggle } from "./theme-toggle.js";
+import { initViewMemory } from "./view-memory.js";
 
 // The page works without these scripts: documents, links, the tree, highlighted code and search
 // (as a results page) are all server-rendered. Each module adds one thing that needs a browser, and
@@ -33,6 +34,7 @@ const documentPath =
     ?.content ?? undefined;
 
 initThemeToggle();
+initViewMemory();
 initDisplaySettings();
 initCopyPath();
 initColumnResize();

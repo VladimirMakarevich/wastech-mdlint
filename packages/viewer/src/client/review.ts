@@ -142,6 +142,7 @@ async function markSection(
     section: button.dataset.section,
     hash: button.dataset.hash,
     reviewed,
+    compare: button.dataset.compare,
   });
   button.disabled = false;
   const toggle = document.querySelector<HTMLLabelElement>(
@@ -216,6 +217,7 @@ function showStatus(toggle: HTMLLabelElement, status: ReviewStatus): void {
   holder.dataset.review = status;
   placeChip(holder, status, toggle);
   if (card === null) {
+    offerLastReview(holder, status);
     return;
   }
   if (status === "reviewed") {
@@ -249,7 +251,7 @@ function placeChip(
   // Where the server puts it: before the line counts on a card, after the text on the banner,
   // at the end of a row of the list.
   const stats = holder.querySelector(":scope > header .change-stats");
-  const text = holder.querySelector(":scope > .changes-banner-text");
+  const text = holder.querySelector(":scope .changes-banner-text");
   if (stats !== null) {
     stats.before(chip);
   } else if (text !== null) {
@@ -259,6 +261,31 @@ function placeChip(
   } else {
     holder.append(chip);
   }
+}
+
+// The banner's "My last review": drawn without its address on a document never marked, since there
+// is no version to compare with, and given the address the server keeps beside it once the reader
+// marks one - so the choice opens without a reload - or taken away when the reader clears the only
+// mark. Never while it is the page's current choice: the page being shown keeps its way back.
+const NOTHING_REVIEWED =
+  "Mark the document as viewed first: this then compares with the version you viewed.";
+
+function offerLastReview(banner: HTMLElement, status: ReviewStatus): void {
+  const choice = banner.querySelector<HTMLAnchorElement>(
+    ".changes-since a.segment[data-href]",
+  );
+  if (choice === null || choice.getAttribute("aria-current") === "page") {
+    return;
+  }
+  if (status === "unreviewed") {
+    choice.removeAttribute("href");
+    choice.setAttribute("aria-disabled", "true");
+    choice.title = NOTHING_REVIEWED;
+    return;
+  }
+  choice.href = choice.dataset.href ?? "";
+  choice.removeAttribute("aria-disabled");
+  choice.removeAttribute("title");
 }
 
 async function resetReview(
@@ -463,9 +490,9 @@ async function goToDocument(
   documentPath: string,
   step: 1 | -1,
 ): Promise<void> {
-  // The Changes page's comparison this document was opened from, kept in its address: stepping walks
-  // that list in its order - only the documents with uncommitted edits, say - rather than the whole
-  // branch's, and a deleted document's card is shown in it.
+  // The comparison this page shows the document in, which the page writes into its address once it
+  // has opened: stepping walks that list in its order - only the documents with uncommitted edits,
+  // say - rather than the whole branch's, and a deleted document's card is shown in it.
   const compare = new URLSearchParams(location.search).get("compare");
   const query =
     compare === null ? "" : `?${new URLSearchParams({ compare }).toString()}`;
@@ -478,7 +505,12 @@ async function goToDocument(
   } catch {
     return;
   }
-  const start = documents.findIndex((entry) => entry.path === documentPath);
+  // A document the list leaves out - one with no uncommitted changes, opened on that comparison -
+  // stands outside it: the next one is the list's first left to review, the previous its last.
+  let start = documents.findIndex((entry) => entry.path === documentPath);
+  if (start === -1) {
+    start = step === 1 ? -1 : documents.length;
+  }
   for (
     let index = start + step;
     index >= 0 && index < documents.length;

@@ -137,6 +137,9 @@ export type SectionRequest = {
   section: string;
   hash: string;
   reviewed: boolean;
+  // Which review the page made the document's marks from, whose section text the hash must match,
+  // as for a whole document's mark.
+  compare: CompareMode;
 };
 
 /** A request to forget the marks of the documents a page listed. */
@@ -182,11 +185,17 @@ export function parseMarkRequest(body: unknown): Parsed<MarkRequest> {
 }
 
 export function parseSectionRequest(body: unknown): Parsed<SectionRequest> {
-  const fields = objectOf(body, ["path", "section", "hash", "reviewed"]);
+  const fields = objectOf(body, [
+    "path",
+    "section",
+    "hash",
+    "reviewed",
+    "compare",
+  ]);
   if (!fields.ok) {
     return fields;
   }
-  const { path, section, hash, reviewed } = fields.value;
+  const { path, section, hash, reviewed, compare } = fields.value;
   if (typeof path !== "string" || path.length === 0) {
     return { ok: false, message: '"path" must name a changed document.' };
   }
@@ -205,7 +214,10 @@ export function parseSectionRequest(body: unknown): Parsed<SectionRequest> {
   if (typeof reviewed !== "boolean") {
     return { ok: false, message: '"reviewed" must be true or false.' };
   }
-  return { ok: true, request: { path, section, hash, reviewed } };
+  if (!isCompareMode(compare)) {
+    return { ok: false, message: COMPARE_REFUSED };
+  }
+  return { ok: true, request: { path, section, hash, reviewed, compare } };
 }
 
 export function parseResetRequest(body: unknown): Parsed<ResetRequest> {

@@ -9,6 +9,7 @@ import type {
 } from "@wastech-mdlint/core";
 
 import type { BlockChange } from "./change-marks.js";
+import type { CompareMode } from "./changes.js";
 import { renderTree } from "./page-tree.js";
 import type { SectionMark } from "./review-state.js";
 import { documentHref } from "./render-document.js";
@@ -49,7 +50,12 @@ export type PageParams = {
   changedSections?: ReadonlySet<string>;
   // On a changed document with review marks on: each section's place in the reader's review, by its
   // heading's slug, so a section can be marked from the outline on its own.
-  sectionMarks?: { path: string; marks: ReadonlyMap<string, SectionMark> };
+  // `compare` names the review those marks were made from, which a section's mark is sent with.
+  sectionMarks?: {
+    path: string;
+    marks: ReadonlyMap<string, SectionMark>;
+    compare: CompareMode;
+  };
   // The outline's first entry, for the text before the first section, where the page marks sections
   // or the branch changed that text: it has no heading of its own to list.
   introduction?: { changed: boolean };
@@ -57,8 +63,9 @@ export type PageParams = {
   // How many documents the page's document links to or is linked from. The rail draws them as a
   // small graph, and leaves the graph out when there are none.
   neighborCount?: number;
-  // On a changed document that shows its changes: the small graph marks them too.
-  localGraphChanges?: boolean;
+  // On a changed document that shows its changes: the small graph marks them too, from the same
+  // comparison - the whole branch's, or only the uncommitted work's.
+  localGraphChanges?: "branch" | "uncommitted";
   frontmatter?: ParsedFrontmatter | null;
   frontmatterChange?: BlockChange;
   // Pre-fills the header's search box on a results page.
@@ -98,6 +105,13 @@ export type PageParams = {
   // editor, above the file - so it is not drawn before its script has run. Drawn first, the page
   // showed without that part and then pushed everything below it down when the script added it.
   scriptFirst?: boolean;
+  // On the pages with the comparison, baseline and view switches - the Changes page and a changed
+  // document's - the choices the page was asked for, as an address query. The page script writes any
+  // the address left out into it, so a reload and `n`/`p` keep showing this page's choices rather
+  // than whatever another tab has made the remembered ones since.
+  viewChoices?: string;
+  // The cookie those choices are remembered in, which the page script names from this.
+  viewCookie?: string;
 };
 
 export type Section = "graph" | "dashboard" | "changes" | "config";
@@ -233,6 +247,15 @@ function renderHead(params: PageParams): Element {
           name: "wastech-events",
           content: params.eventSequence,
         }),
+    ...(params.viewChoices === undefined || params.viewCookie === undefined
+      ? []
+      : [
+          h("meta", { name: "wastech-view", content: params.viewChoices }),
+          h("meta", {
+            name: "wastech-view-cookie",
+            content: params.viewCookie,
+          }),
+        ]),
     h("title", `${params.title} · ${params.siteName}`),
     h("link", { rel: "icon", href: "/favicon.ico" }),
     // Classic and blocking, ahead of the stylesheet, so a stored theme is applied before the
@@ -523,7 +546,12 @@ function renderRail(params: PageParams): Element | undefined {
             // Drawn by the page script, which shows the box once it has something to put in it.
             h("div.local-graph-canvas", {
               dataPath: params.documentPath,
-              dataChanges: params.localGraphChanges === true ? "1" : undefined,
+              dataChanges:
+                params.localGraphChanges === undefined ? undefined : "1",
+              dataCompare:
+                params.localGraphChanges === "uncommitted"
+                  ? "uncommitted"
+                  : undefined,
               hidden: true,
             }),
             h(
@@ -610,7 +638,7 @@ function outlineEntry(
     ]),
     mark === undefined || params.sectionMarks === undefined
       ? undefined
-      : sectionMarkButton(params.sectionMarks.path, entry.text, mark),
+      : sectionMarkButton(params.sectionMarks, entry.text, mark),
   ]);
 }
 
@@ -626,7 +654,7 @@ const SECTION_STATUS: Record<SectionMark["status"], string> = {
  * it, the entry's `data-review` still shows where the section stands.
  */
 function sectionMarkButton(
-  relPath: string,
+  marked: { path: string; compare: CompareMode },
   headingText: string,
   mark: SectionMark,
 ): Element {
@@ -638,9 +666,10 @@ function sectionMarkButton(
       ariaPressed: mark.status === "reviewed" ? "true" : "false",
       ariaLabel: `Mark the section "${headingText}" as viewed`,
       title: SECTION_STATUS[mark.status],
-      dataPath: relPath,
+      dataPath: marked.path,
       dataSection: mark.key,
       dataHash: mark.hash,
+      dataCompare: marked.compare,
     },
     "✓",
   );

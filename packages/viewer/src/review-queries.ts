@@ -50,16 +50,19 @@ export async function contextOf(
 
 /**
  * What the branch did, for the pages that show it beside everything else - the dashboard and the
- * graph. The work-tree review, as both show the files on disk; `undefined` outside a git work tree
- * or while there is nothing to compare.
+ * graph. A review that ends at the files on disk, as both show them: the whole branch, or - for the
+ * small graph beside a document shown on the uncommitted comparison - only the uncommitted work, so
+ * the graph marks what the page marks. `undefined` outside a git work tree or while there is nothing
+ * to compare.
  */
 export async function workTreeChanges(
   ctx: ViewerContext,
+  compare: "branch" | "uncommitted" = "branch",
 ): Promise<{ review: Review; context: ReviewContext } | undefined> {
   if (ctx.changes === undefined) {
     return undefined;
   }
-  const review = await ctx.changes.review("branch");
+  const review = await ctx.changes.review(compare);
   if ("available" in review) {
     return undefined;
   }

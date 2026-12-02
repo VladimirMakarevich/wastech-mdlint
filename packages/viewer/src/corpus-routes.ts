@@ -136,8 +136,9 @@ export class CorpusRoutes {
     return { folder, focus };
   }
 
-  // `changes=1` marks the branch's changes on a graph view; without it, or without a branch to
-  // compare, the view is the graph as it is.
+  // `changes=1` marks the branch's changes on a graph view - only the uncommitted work's with
+  // `compare=uncommitted`, which a document's small graph asks for when its page shows that
+  // comparison; without it, or without a branch to compare, the view is the graph as it is.
   private async graphWithChanges(
     view: GraphView,
     params: URLSearchParams,
@@ -145,7 +146,10 @@ export class CorpusRoutes {
     if (params.get("changes") !== "1") {
       return view;
     }
-    const branch = await workTreeChanges(this.ctx);
+    const branch = await workTreeChanges(
+      this.ctx,
+      params.get("compare") === "uncommitted" ? "uncommitted" : "branch",
+    );
     return branch === undefined
       ? view
       : withChanges(
