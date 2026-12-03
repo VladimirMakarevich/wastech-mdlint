@@ -6,6 +6,8 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.6.2]
+
 ### Added
 
 - In `@wastech-mdlint/core`, `GitRepository.ignoredDirectories()` lists the directories under the host root that git ignores whole - a pattern in a `.gitignore`, `.git/info/exclude` or the user's excludes file names the directory or one above it, and it holds no tracked file - from one `git ls-files` checked by one `git check-ignore`, for a host that watches the work tree and can leave them out. `GitRepository.ignoresDirectories(paths)` answers whether a pattern names each of the given directories, including ones that are not there.
@@ -239,7 +241,8 @@ First public release. Published manually and carries no provenance attestation; 
 - Windows, macOS, and Linux are all supported: paths in public output are normalized to repository-relative POSIX form, ordering uses a code-point comparator rather than locale collation, and every product file is written through an atomic temp-and-rename path so a failed write cannot truncate an existing file.
 - All analysis is local. No external HTTP link checking, no link cache, no remote schema resolution, and no install-time file writes.
 
-[unreleased]: https://github.com/VladimirMakarevich/wastech-mdlint/compare/v0.6.1...HEAD
+[unreleased]: https://github.com/VladimirMakarevich/wastech-mdlint/compare/v0.6.2...HEAD
+[0.6.2]: https://github.com/VladimirMakarevich/wastech-mdlint/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/VladimirMakarevich/wastech-mdlint/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/VladimirMakarevich/wastech-mdlint/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/VladimirMakarevich/wastech-mdlint/compare/v0.4.1...v0.5.0
