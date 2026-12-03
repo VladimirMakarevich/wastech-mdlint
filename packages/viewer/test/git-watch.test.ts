@@ -10,7 +10,7 @@ import {
   makeRepo,
 } from "../../core/test/support/git-fixture.js";
 import { startViewer, type RunningViewer } from "../src/server.js";
-import { isRefChange } from "../src/watch.js";
+import { isIgnoreInputChange, isRefChange } from "../src/watch.js";
 
 assertBuilt(
   fileURLToPath(new URL("../dist/client/live-reload.js", import.meta.url)),
@@ -30,6 +30,22 @@ describe("isRefChange", () => {
     ["ORIG_HEAD", false],
   ])("%s → %s", (relPath, expected) => {
     expect(isRefChange(relPath)).toBe(expected);
+  });
+});
+
+// The two files outside the work tree that move which folders git ignores whole, and so which folders
+// the work-tree watch leaves out; a lock file is reported by the rename that replaces the real one.
+describe("isIgnoreInputChange", () => {
+  it.each([
+    ["index", true],
+    ["info/exclude", true],
+    ["index.lock", false],
+    ["info/exclude.lock", false],
+    ["info/attributes", false],
+    ["HEAD", false],
+    ["refs/heads/main", false],
+  ])("%s → %s", (relPath, expected) => {
+    expect(isIgnoreInputChange(relPath)).toBe(expected);
   });
 });
 

@@ -6,6 +6,19 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- In `@wastech-mdlint/core`, `GitRepository.ignoredDirectories()` lists the directories under the host root that git ignores whole - a pattern in a `.gitignore`, `.git/info/exclude` or the user's excludes file names the directory or one above it, and it holds no tracked file - from one `git ls-files` checked by one `git check-ignore`, for a host that watches the work tree and can leave them out. `GitRepository.ignoresDirectories(paths)` answers whether a pattern names each of the given directories, including ones that are not there.
+
+### Changed
+
+- The viewer's watch spends no inotify watch on a directory that git ignores whole and the corpus never reaches - build output, IDE caches, worktrees checked out inside the repository such as Claude Code's under `.claude/worktrees/`. In one repository that took the watch from about 4,000 directories to about 700, enough to start beside an editor that had spent most of the limit. A directory holding a tracked file or the viewer's config is always watched. The set is worked out again after a directory is created or removed, a `.gitignore` or the config is edited, or git's index or `.git/info/exclude` changes; a directory you stop ignoring is read again as the watch reaches it, and one a clean build deletes stays skipped while git still ignores it. A watch lost to the limit is tried again when the set changes; otherwise the terminal now says the viewer needs a restart once the limit is raised.
+
+### Fixed
+
+- The viewer reads again, once its watch has started, every document and every file `git status` lists. An edit saved while the corpus was loading was never reported before, and its page showed the text read at startup until the next save.
+- A viewer that fails to start after it has begun watching, such as on a `--port` already taken, now closes its watches. Before, the open recursive watch kept the process alive and held its inotify watches.
+
 ## [0.6.1]
 
 ### Added

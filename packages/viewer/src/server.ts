@@ -7,6 +7,7 @@ import type { GitRepository } from "@wastech-mdlint/core";
 
 import { ChangeTracker } from "./changes.js";
 import { Corpus } from "./corpus.js";
+import { watchCorpus } from "./corpus-watch.js";
 import { Diagnostics } from "./diagnostics.js";
 import { EventHub } from "./event-hub.js";
 import { sendText } from "./http-send.js";
@@ -24,11 +25,6 @@ import {
 import { defaultStateDir } from "./state-dir.js";
 import { type ViewerContext, viewerContext } from "./viewer-context.js";
 import { watchGitRefs, watchRepository } from "./watch.js";
-import {
-  POLL_INTERVAL_MS,
-  pollWorkTree,
-  type WorkTreePoll,
-} from "./work-tree-poll.js";
 
 // Starting the viewer: loading the corpus and its review, building the state every route shares,
 // keeping it current as the repository changes, and listening. Every request goes to the router.
@@ -87,24 +83,82 @@ export async function startViewer(
     env: options.gitEnv,
     watched: options.watch,
   });
-  if (changes !== undefined) {
-    // Computed once now: a `--base` or a config `git.base` that names nothing is reported when the
-    // viewer starts, where the person who set it is looking, and the first visit to the Changes
-    // section finds the review ready.
-    const first = await changes.review("branch");
-    if ("available" in first) {
-      notices.push(`changes: ${first.message} ${first.hint}`);
-    }
-  }
   const ctx = createContext(options, corpus, changes);
   const bound: BoundAddress = { host: options.host, port: options.port };
   const router = new ViewerRouter(ctx, bound);
-  const stopWatching = options.watch
-    ? watchCorpus(ctx, options.watchFiles ?? watchRepository)
-    : async () => {};
-  const stopWatchingRefs = options.watch ? watchRefs(ctx) : () => {};
+  // Watching starts before the first review and before the port is bound, so an edit saved meanwhile
+  // is reported; what changed while the corpus loaded is read again as the watch starts.
+  const corpusWatch = options.watch
+    ? await watchCorpus(ctx, options.watchFiles ?? watchRepository)
+    : undefined;
+  const stopWatchingRefs = options.watch
+    ? watchRefs(ctx, () => {
+        corpusWatch?.refreshScope();
+      })
+    : () => {};
+  // Everything started above that outlives a request. A start that fails after this point releases
+  // it too: a recursive watch left open keeps the process alive and holds its inotify watches.
+  const release = async (): Promise<void> => {
+    // Awaited, so no git started by the fallback poll still runs in the repository: on Windows a
+    // directory a process is working in cannot be removed.
+    await corpusWatch?.stop();
+    stopWatchingRefs();
+    ctx.events.close();
+    await router.close();
+    await changes?.idle();
+  };
 
-  const server = createServer((request, response) => {
+  const server = serve(router);
+
+  try {
+    if (changes !== undefined) {
+      // Computed once now: a `--base` or a config `git.base` that names nothing is reported when the
+      // viewer starts, where the person who set it is looking, and the first visit to the Changes
+      // section finds the review ready.
+      const first = await changes.review("branch");
+      if ("available" in first) {
+        notices.push(`changes: ${first.message} ${first.hint}`);
+      }
+    }
+    bound.port = await listen(
+      server,
+      options.host,
+      options.port,
+      options.portExplicit,
+    );
+  } catch (error) {
+    await release();
+    throw error;
+  }
+  // The first lint runs once the server is answering, so the address is printed without waiting for
+  // it; pages opened before it finishes show their findings when the `diagnostics` event arrives.
+  const initialLint = setImmediate(() => {
+    ctx.relint();
+    if (options.watch && changes !== undefined) {
+      changes.warm();
+    }
+  });
+
+  return {
+    url: `http://${displayHost(options.host)}:${bound.port}/`,
+    documentCount: corpus.documents.size,
+    notices,
+    async close() {
+      clearImmediate(initialLint);
+      await release();
+      await new Promise<void>((resolve) => {
+        server.close(() => {
+          resolve();
+        });
+        server.closeAllConnections();
+      });
+    },
+  };
+}
+
+// The HTTP server, every request handed to the router.
+function serve(router: ViewerRouter): Server {
+  return createServer((request, response) => {
     router.handle(request, response).catch((error: unknown) => {
       // Logged locally with the request path only; the response stays generic so an error message
       // carrying an absolute path never reaches the page.
@@ -122,43 +176,6 @@ export async function startViewer(
       }
     });
   });
-
-  bound.port = await listen(
-    server,
-    options.host,
-    options.port,
-    options.portExplicit,
-  );
-  // The first lint runs once the server is answering, so the address is printed without waiting for
-  // it; pages opened before it finishes show their findings when the `diagnostics` event arrives.
-  const initialLint = setImmediate(() => {
-    ctx.relint();
-    if (options.watch && changes !== undefined) {
-      changes.warm();
-    }
-  });
-
-  return {
-    url: `http://${displayHost(options.host)}:${bound.port}/`,
-    documentCount: corpus.documents.size,
-    notices,
-    async close() {
-      clearImmediate(initialLint);
-      // Awaited, so no git started by the fallback poll still runs in the repository: on Windows a
-      // directory a process is working in cannot be removed.
-      await stopWatching();
-      stopWatchingRefs();
-      ctx.events.close();
-      await router.close();
-      await changes?.idle();
-      await new Promise<void>((resolve) => {
-        server.close(() => {
-          resolve();
-        });
-        server.closeAllConnections();
-      });
-    },
-  };
 }
 
 // The state every route shares, built once for the whole run.
@@ -211,108 +228,13 @@ function openReviewStore(
   });
 }
 
-// Watches the work tree and applies what changed to the corpus. Changes are applied one batch at a
-// time, in order: two overlapping updates could otherwise finish out of order and leave the older
-// corpus in place. Where the watch cannot start or stops, git is asked instead, and what it reports
-// goes through the same queue.
-function watchCorpus(
-  ctx: ViewerContext,
-  watchFiles: typeof watchRepository,
-): () => Promise<void> {
-  let updates = Promise.resolve();
-  const apply = (paths: readonly string[]): Promise<void> => {
-    updates = updates
-      .then(() => applyChanges(ctx, paths))
-      .catch((error: unknown) => {
-        process.stderr.write(
-          `wastech-mdlint-viewer: could not apply changes: ${(error as Error).message}\n`,
-        );
-      });
-    return updates;
-  };
-  let poll: WorkTreePoll | undefined;
-  const stop = watchFiles(ctx.corpus.rootDir, {
-    onChange: (paths) => {
-      void apply(paths);
-    },
-    onLost: (error) => {
-      poll = pollInsteadOfWatching(ctx, error, apply);
-    },
-  });
-  return async () => {
-    stop();
-    await poll?.stop();
-    await updates;
-  };
-}
-
-// The watch is gone, and with it every report of an edit: the corpus and the review kept from before
-// would stay as they are for as long as the viewer runs, the review saying nothing is uncommitted
-// while git lists edits. In a git work tree, git is asked on a timer instead; elsewhere there is
-// nothing to ask, and the terminal says so. Either way it says why, since the cause is usually the
-// machine's rather than the viewer's.
-function pollInsteadOfWatching(
-  ctx: ViewerContext,
-  error: Error,
-  apply: (paths: readonly string[]) => Promise<void>,
-): WorkTreePoll | undefined {
-  // On Linux every recursive watch spends one inotify watch per folder from a per-user limit that
-  // editors and other watchers share; it is the usual reason, and one the user can fix.
-  const hint =
-    (error as NodeJS.ErrnoException).code === "ENOSPC"
-      ? " The system's limit on file watchers is reached (on Linux, fs.inotify.max_user_watches, shared with editors watching the same files); raising it lets the viewer watch again."
-      : "";
-  const git = ctx.git;
-  if (git === undefined) {
-    process.stderr.write(
-      `wastech-mdlint-viewer: cannot watch for changes (${error.message}); pages will not reload on their own.${hint}\n`,
-    );
-    return undefined;
-  }
-  process.stderr.write(
-    `wastech-mdlint-viewer: cannot watch for changes (${error.message}); asking git for them every ${String(POLL_INTERVAL_MS / 1000)} s instead, which misses files git ignores.${hint}\n`,
-  );
-  return pollWorkTree(git, ctx.corpus.rootDir, apply);
-}
-
-async function applyChanges(
-  ctx: ViewerContext,
-  paths: readonly string[],
-): Promise<void> {
-  const { corpus, changes, events } = ctx;
-  const change = await corpus.applyChanges(paths);
-  // Every reported path, even one that changed no document: a Markdown file outside the corpus, or a
-  // document saved back to its committed text, changes the review all the same.
-  changes?.invalidate();
-  if (change.structural) {
-    ctx.renders.clear();
-  }
-  for (const changedPath of change.changed) {
-    const document = corpus.documents.get(changedPath);
-    if (document !== undefined) {
-      ctx.renders.forget(document);
-    }
-  }
-  if (change.changed.length === 0 && !change.structural) {
-    return;
-  }
-  // Every open page answers this event - a document page by reloading and waiting for its review,
-  // every other page's script by asking for the changes - so the review they will all join is
-  // started before they ask, and its context after it.
-  if (changes !== undefined && events.size > 0) {
-    changes.warm();
-  }
-  events.broadcast("change", {
-    paths: change.changed,
-    structural: change.structural,
-  });
-  ctx.relint();
-}
-
 // A commit, a checkout, a reset or a fetch moves what the review compares without touching the work
 // tree. The review is rebuilt as soon as git records the move, and open pages are told only when it
 // really is a different review: a ref of some other branch moving changes nothing they show.
-function watchRefs(ctx: ViewerContext): () => void {
+function watchRefs(
+  ctx: ViewerContext,
+  onIndexOrExclude: () => void,
+): () => void {
   const { git, changes } = ctx;
   if (git === undefined || changes === undefined) {
     return () => {};
@@ -324,6 +246,7 @@ function watchRefs(ctx: ViewerContext): () => void {
     onLost: () => {
       changes.watchLost();
     },
+    onIndexOrExclude,
   });
 }
 
