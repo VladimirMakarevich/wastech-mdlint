@@ -598,6 +598,94 @@ export class GitRepository {
     );
   }
 
+  /**
+   * The folders under the host root that git ignores whole, sorted by path, the root itself never
+   * among them: an ignore pattern names the folder or one above it, and it holds no tracked file.
+   * Nothing `workTreeChanges` reports can happen inside one - git does not look into an ignored
+   * folder, and an edit to a tracked file would be reported wherever it is - so a host watching the
+   * work tree for what git would list can leave it out. On Linux, where a recursive watch costs one
+   * inotify watch per folder, a build's output or a worktree checked out inside the repository can
+   * hold several times the folders of the rest of the tree.
+   *
+   * Git's own answer rather than the `.gitignore` files read here, because git also reads
+   * `.git/info/exclude` and the user's excludes file, which is where tools put what they park inside
+   * a repository - a Claude Code worktree under `.claude/worktrees/`, for one. Two questions, because
+   * `ls-files --directory` answers neither alone: it lists a folder only when everything in it is
+   * ignored and nothing tracked, but it also lists a folder no pattern names whose files merely all
+   * happen to be ignored now - a `logs/` holding only `*.log` files, where the next `notes.md` is a
+   * file `status` reports. `check-ignore` keeps those a pattern names. Neither writes the index.
+   */
+  async ignoredDirectories(): Promise<string[]> {
+    const output = await this.mustRun([
+      "ls-files",
+      "-z",
+      "--others",
+      "--ignored",
+      "--exclude-standard",
+      "--directory",
+      ...(this.prefix === "" ? [] : ["--", this.prefix]),
+    ]);
+    // With `--directory` such a folder is one entry with a trailing slash; every other entry is a
+    // single ignored file, which is not asked for.
+    const listed = output.stdout
+      .toString("utf8")
+      .split("\0")
+      .filter((entry) => entry.endsWith("/"))
+      .map((entry) => this.fromTopLevel(entry.slice(0, -1)))
+      .filter(
+        (relPath): relPath is string => relPath !== undefined && relPath !== "",
+      );
+    return this.ignoresDirectories(listed);
+  }
+
+  /**
+   * Which of `relDirectories`, folders under the host root, an ignore pattern names, directly or
+   * through a folder above - whether or not the folder is there now, so a host can tell that one a
+   * clean build deleted is still ignored when the build writes it again. Sorted by path. A folder
+   * that is not there holds no tracked file to report; for one that is, `ignoredDirectories` also
+   * says whether it holds one.
+   */
+  async ignoresDirectories(
+    relDirectories: readonly string[],
+  ): Promise<string[]> {
+    if (relDirectories.length === 0) {
+      return [];
+    }
+    // Asked with a trailing slash, which is how `check-ignore` knows to apply a directory-only
+    // pattern such as `build/` to a path that does not exist. On stdin, NUL-separated, so neither the
+    // number of folders nor their names can reach the command line; git prints each ignored one back
+    // as it was asked.
+    //
+    // `check-ignore` refuses the literal pathspecs every other command runs with, so they are turned
+    // off for it alone. What that setting guards against cannot happen here: `check-ignore` matches
+    // each path against the ignore patterns and never expands it as a glob, and the leading `./`
+    // keeps a folder whose name starts with `:` from being read as pathspec magic.
+    const byQuery = new Map(
+      relDirectories.map((relPath) => [
+        `./${this.toTopLevel(relPath)}/`,
+        relPath,
+      ]),
+    );
+    const output = await this.run(
+      ["check-ignore", "-z", "--stdin"],
+      [...byQuery.keys()].map((query) => `${query}\0`).join(""),
+      { GIT_LITERAL_PATHSPECS: "0" },
+    );
+    // 1 is `check-ignore`'s answer that none of them is ignored, not a failure.
+    if (output.exitCode === 1) {
+      return [];
+    }
+    if (output.exitCode !== 0) {
+      throw new GitCommandError("check-ignore", output.exitCode, output.stderr);
+    }
+    return output.stdout
+      .toString("utf8")
+      .split("\0")
+      .map((entry) => byQuery.get(entry))
+      .filter((relPath): relPath is string => relPath !== undefined)
+      .sort(compareStrings);
+  }
+
   // The work tree through `status` rather than `diff <commit>`. Porcelain `diff` rewrites
   // `.git/index` whenever it finds files whose stat changed but whose content did not, and
   // `GIT_OPTIONAL_LOCKS=0` does not stop it; `status` is the command that variable is defined for,
@@ -778,7 +866,12 @@ export class GitRepository {
   // edit lands in `.git/config`. A driver listed only at open would then be unknown, so not emptied,
   // and `status` would run its `clean` command. The scan is one `git config` read, which runs
   // nothing; what is left is the moment between the scan and the command it guards.
-  private async run(args: readonly string[], input?: string) {
+  private async run(
+    args: readonly string[],
+    input?: string,
+    // Variables one command needs set otherwise than every command gets them.
+    envForCommand: Readonly<Record<string, string>> = {},
+  ) {
     const { cwd, inherited } = this.launch;
     // Read with only the fixed settings every call carries, which is all `git config` needs: it
     // reads files and starts nothing.
@@ -787,7 +880,10 @@ export class GitRepository {
       env: gitEnvironment(inherited),
     });
     return runGit(
-      { cwd, env: gitEnvironment(inherited, overrides) },
+      {
+        cwd,
+        env: { ...gitEnvironment(inherited, overrides), ...envForCommand },
+      },
       args,
       input,
     );

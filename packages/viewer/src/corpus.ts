@@ -172,6 +172,16 @@ export class Corpus {
     };
   }
 
+  /**
+   * Whether the corpus never reaches into the folder `relDirectory`: core's scope prunes it, or a
+   * folder above it, so no document can be there now or later under this configuration. Every file
+   * it serves is out of reach too, as a served file must pass the same `exclude` and every
+   * `.gitignore` on top.
+   */
+  prunesFolder(relDirectory: string): Promise<boolean> {
+    return this.state.scope.excludes(relDirectory, true);
+  }
+
   /** Reload configuration and every document from disk. */
   async reload(): Promise<void> {
     this.state = await loadState(this.root, this.configPathOption);

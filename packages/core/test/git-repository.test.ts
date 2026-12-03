@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import {
+  appendFile,
   chmod,
   copyFile,
   link,
@@ -517,6 +518,86 @@ describe.skipIf(!hasGit)("openGitRepository (requires git on PATH)", () => {
       expect(await fresh.workTreeChanges()).toEqual([
         { status: "A", path: "first.md" },
       ]);
+    },
+    TIMEOUT_MS,
+  );
+
+  // A host leaves these folders out of a watch on the strength of `workTreeChanges` never reporting
+  // anything in them. So a folder must be listed only when git ignores all of it: never one holding a
+  // tracked file, never one ignored only in part, never one whose files merely all happen to be
+  // ignored now, and those `.git/info/exclude` names - where tools park worktrees - as well as those
+  // a `.gitignore` names.
+  it(
+    "lists the folders git ignores whole, under the host root",
+    async () => {
+      const fixture = await makeRepo();
+      await fixture.write(".gitignore", "build/\nlogs/\n*.log\n");
+      // Every file in it is ignored, but no pattern names the folder: a new file there is reported.
+      await fixture.write("notes/today.log", "ignored file\n");
+      await fixture.write("docs/guide.md", "guide\n");
+      await fixture.write("logs/kept.txt", "tracked\n");
+      fixture.git("add", ".gitignore", "docs");
+      fixture.git("add", "-f", "logs/kept.txt");
+      fixture.git("commit", "-q", "-m", "base");
+      await fixture.write("build/a/x.js", "x\n");
+      await fixture.write("build/b/y.js", "y\n");
+      await fixture.write("logs/run/today.txt", "ignored\n");
+      await fixture.write("docs/app.log", "ignored file, folder kept\n");
+      await fixture.write("docs/out/page.html", "ignored by a nested rule\n");
+      await fixture.write("docs/.gitignore", "out/\n");
+      await fixture.write("untracked/new.txt", "not ignored\n");
+      await fixture.write("parked/tree/README.md", "parked\n");
+      await appendFile(
+        path.join(fixture.repo, ".git", "info", "exclude"),
+        "parked/\n",
+      );
+
+      const top = await open(fixture.repo, fixture.env);
+      expect(await top.ignoredDirectories()).toEqual([
+        "build",
+        "docs/out",
+        "logs/run",
+        "parked",
+      ]);
+      // Named from a root below the top level, and nothing outside it.
+      const docs = await open(path.join(fixture.repo, "docs"), fixture.env);
+      expect(await docs.ignoredDirectories()).toEqual(["out"]);
+      // A root git ignores whole is not a folder under itself.
+      const inside = await open(path.join(fixture.repo, "build"), fixture.env);
+      expect(await inside.ignoredDirectories()).toEqual([]);
+    },
+    TIMEOUT_MS,
+  );
+
+  // A clean build deletes its output folder and writes it again; a host that forgot the folder while
+  // it was gone would spend a watch on every folder the build writes. So whether a pattern names a
+  // folder is answered for one that is not there too, a directory-only pattern included.
+  it(
+    "tells which folders an ignore pattern names, whether or not they are there",
+    async () => {
+      const fixture = await makeRepo();
+      await fixture.write(".gitignore", "build/\ndist/\n*.log\n");
+      await fixture.write("docs/.gitignore", "out/\n");
+      await fixture.write("docs/guide.md", "guide\n");
+      fixture.commit("base");
+      await fixture.write("build/a/x.js", "x\n");
+
+      const top = await open(fixture.repo, fixture.env);
+      expect(
+        await top.ignoresDirectories([
+          "dist",
+          "build/a",
+          "docs/out",
+          "logs",
+          "docs",
+          "build",
+        ]),
+      ).toEqual(["build", "build/a", "dist", "docs/out"]);
+      expect(await top.ignoresDirectories(["docs", "logs"])).toEqual([]);
+      expect(await top.ignoresDirectories([])).toEqual([]);
+
+      const docs = await open(path.join(fixture.repo, "docs"), fixture.env);
+      expect(await docs.ignoresDirectories(["out", "guide"])).toEqual(["out"]);
     },
     TIMEOUT_MS,
   );

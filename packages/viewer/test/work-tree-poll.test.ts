@@ -13,7 +13,7 @@ import {
   makeRepo,
 } from "../../core/test/support/git-fixture.js";
 import { startViewer, type RunningViewer } from "../src/server.js";
-import { workTreeWatchOptions } from "../src/watch.js";
+import { skipsUnder, workTreeWatchOptions } from "../src/watch.js";
 import { pollWorkTree } from "../src/work-tree-poll.js";
 
 // A viewer that cannot watch the work tree - on Linux, most often because editors have spent the
@@ -124,6 +124,41 @@ describe.skipIf(process.platform !== "linux" || !watchKnowsIgnore)(
       },
       TIMEOUT_MS,
     );
+
+    // A build's output or a worktree checked out inside the repository is where the folders come
+    // from on a real machine: in one measured repository, 3,300 of its 4,000 watched folders.
+    it(
+      "spends no watch on the folders a scope skips",
+      async () => {
+        const dir = await mkdtemp(path.join(os.tmpdir(), "mdlint-watch-"));
+        try {
+          await mkdir(path.join(dir, "docs"));
+          const hidden = 30;
+          for (let index = 0; index < hidden; index += 1) {
+            await mkdir(
+              path.join(dir, ".claude", "worktrees", `tree-${String(index)}`),
+              { recursive: true },
+            );
+          }
+          const before = await inotifyWatches();
+          const watcher = watch(
+            dir,
+            workTreeWatchOptions(
+              skipsUnder({ skipped: [".claude/worktrees"] }),
+            ),
+          );
+          try {
+            // The root, `docs` and `.claude` - never one per skipped folder.
+            expect((await inotifyWatches()) - before).toBeLessThan(hidden);
+          } finally {
+            watcher.close();
+          }
+        } finally {
+          await rm(dir, { recursive: true, force: true });
+        }
+      },
+      TIMEOUT_MS,
+    );
   },
 );
 
@@ -173,25 +208,42 @@ describe.skipIf(!hasGit)(
           expect(await until(() => batches.length >= count)).toBe(true);
           return batches[count - 1];
         };
+        const reportedAfter = (count: number) => batches.slice(count).flat();
+        // Whether a look after the save reports it. How many looks do is not pinned: a save landing
+        // while a look is under way - between git's `status` and the stat of what it listed, or
+        // between the truncate and the write of `writeFile` - is reported by that look and again by
+        // the next, which costs the corpus one comparison and loses nothing. On a loaded machine,
+        // with looks 20 ms apart, that happened often enough to fail a test counting batches.
+        const reportsSave = async (relPath: string, text: string) => {
+          const before = batches.length;
+          await fixture.write(relPath, text);
+          return until(() => reportedAfter(before).includes(relPath));
+        };
         try {
           // The watch it stands in for may have missed edits before it stopped, so the first look
           // reports every path that differs from HEAD.
           expect(await nextBatch(1)).toEqual(["docs/a.md"]);
 
           // Already listed as modified: only its time and size tell this save apart.
-          await fixture.write("docs/a.md", "a, edited again\n");
-          expect(await nextBatch(2)).toEqual(["docs/a.md"]);
+          expect(await reportsSave("docs/a.md", "a, edited again\n")).toBe(
+            true,
+          );
 
           // Back to its committed text, it leaves git's list, which is a change all the same.
-          await fixture.write("docs/a.md", "a\n");
-          expect(await nextBatch(3)).toEqual(["docs/a.md"]);
+          expect(await reportsSave("docs/a.md", "a\n")).toBe(true);
 
-          await fixture.write("docs/new/c.md", "c\n");
-          expect(await nextBatch(4)).toEqual(["docs/new/c.md"]);
+          const beforeNew = batches.length;
+          expect(await reportsSave("docs/new/c.md", "c\n")).toBe(true);
+          // Nothing else: at most the revert once more, from a look it fell into.
+          for (const reported of reportedAfter(beforeNew)) {
+            expect(["docs/a.md", "docs/new/c.md"]).toContain(reported);
+          }
 
-          // Nothing changed: several more looks report nothing.
+          // Nothing changed: once the last save has settled, more looks report nothing.
           await new Promise((resolve) => setTimeout(resolve, 200));
-          expect(batches).toHaveLength(4);
+          const settled = batches.length;
+          await new Promise((resolve) => setTimeout(resolve, 200));
+          expect(batches).toHaveLength(settled);
         } finally {
           await poll.stop();
         }
@@ -228,7 +280,7 @@ describe.skipIf(!hasGit)(
                 { code: "ENOSPC" },
               ),
             );
-            return () => {};
+            return { rescope: () => {}, close: () => {} };
           },
         });
         const port = Number(new URL(viewer.url).port);
