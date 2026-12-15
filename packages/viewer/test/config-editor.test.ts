@@ -971,6 +971,7 @@ describe("a viewer other machines can reach", () => {
       ["/api/config/save", { base: hashText(before), text: "{}\n" }],
       ["/api/config/open", { action: "open" }],
       ["/api/review/mark", { path: "README.md" }],
+      ["/api/review/mark-all", { compare: "branch", documents: [] }],
     ] as const) {
       const response = await post(route, body);
       expect(response.status, route).toBe(403);

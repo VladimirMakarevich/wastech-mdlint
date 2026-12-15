@@ -142,8 +142,14 @@ export type SectionRequest = {
   compare: CompareMode;
 };
 
-/** A request to forget the marks of the documents a page listed. */
-export type ResetRequest = {
+/**
+ * A request about every document a page listed: forget their marks, or mark them all reviewed. Both
+ * name each document with the hash of the version the page showed, so either applies only to what
+ * the reader saw.
+ */
+export type ListRequest = {
+  // Taken from the address the request was sent to, not from its body.
+  action: "reset" | "mark-all";
   compare: CompareMode;
   documents: { path: string; hash: string }[];
 };
@@ -220,7 +226,10 @@ export function parseSectionRequest(body: unknown): Parsed<SectionRequest> {
   return { ok: true, request: { path, section, hash, reviewed, compare } };
 }
 
-export function parseResetRequest(body: unknown): Parsed<ResetRequest> {
+export function parseListRequest(
+  body: unknown,
+  action: ListRequest["action"],
+): Parsed<ListRequest> {
   const fields = objectOf(body, ["compare", "documents"]);
   if (!fields.ok) {
     return fields;
@@ -252,7 +261,7 @@ export function parseResetRequest(body: unknown): Parsed<ResetRequest> {
     }
     listed.push({ path: document.value.path, hash: document.value.hash });
   }
-  return { ok: true, request: { compare, documents: listed } };
+  return { ok: true, request: { action, compare, documents: listed } };
 }
 
 function objectOf(

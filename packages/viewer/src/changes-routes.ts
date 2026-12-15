@@ -17,13 +17,13 @@ import {
 } from "./review-queries.js";
 import {
   baselineOf,
+  type ListRequest,
   markOf,
   markReview,
   type MarkRequest,
+  parseListRequest,
   parseMarkRequest,
-  parseResetRequest,
   parseSectionRequest,
-  type ResetRequest,
   sectionHashes,
   sectionMarksOf,
 } from "./review-state.js";
@@ -172,11 +172,12 @@ export class ChangesRoutes {
     sendJson(response, diffPayload({ ...review, documents: [since] }, relPath));
   }
 
-  // Records that the reader reviewed a document, or takes that back, or forgets the marks of every
-  // document a page listed. The text marked is always the one this server's review holds for the
-  // page's comparison, never one the request supplies, and only when its hash is the one the page
-  // showed: a reader can mark exactly the version they saw, as a config save applies only to the
-  // version the page edited.
+  // Records that the reader reviewed a document, or takes that back, or marks every document a page
+  // listed reviewed, or forgets all their marks. The text marked is always the one this server's
+  // review holds for the page's comparison, never one the request supplies, and only when its hash
+  // is the one the page showed: a reader can mark exactly the version they saw, as a config save
+  // applies only to the version the page edited. A list is one write and one answer, every
+  // document's status in it, so the page and every other open page see all of it at once.
   async changeMarks(
     response: ServerResponse,
     target: string,
@@ -190,7 +191,10 @@ export class ChangesRoutes {
     const parsed =
       target === "/api/review/mark"
         ? parseMarkRequest(body)
-        : parseResetRequest(body);
+        : parseListRequest(
+            body,
+            target === "/api/review/reset" ? "reset" : "mark-all",
+          );
     if (!parsed.ok) {
       sendJson(response, { status: "refused", error: parsed.message }, 400);
       return;
@@ -313,12 +317,12 @@ export class ChangesRoutes {
   }
 }
 
-// The review's entries for the documents a mark or reset request lists, each still at the version
+// The review's entries for the documents a mark or list request names, each still at the version
 // the page showed. The first one that is not answers for the whole request, so nothing is marked
-// from a page that no longer shows what is on disk.
+// from a page that no longer shows what is on disk - not even the listed documents that still are.
 function listedEntries(
   review: Review,
-  request: MarkRequest | ResetRequest,
+  request: MarkRequest | ListRequest,
 ): { ok: true; entries: DocumentReview[] } | { ok: false; message: string } {
   const listed =
     "documents" in request
@@ -350,11 +354,24 @@ function listedEntries(
 }
 
 // What the store records for a request whose entries all matched: a reset forgets every listed
-// document's mark, a mark or an unmark changes the one document's.
+// document's mark, a mark of them all marks each with its sections, a mark or an unmark changes the
+// one document's. A document renamed by the branch is marked under its new path, as one mark is.
 function markChangeOf(
-  request: MarkRequest | ResetRequest,
+  request: MarkRequest | ListRequest,
   entries: DocumentReview[],
 ): MarkChange {
+  if ("documents" in request && request.action === "mark-all") {
+    return {
+      kind: "mark-all",
+      documents: entries.map((entry) => ({
+        path: entry.path,
+        ...(entry.oldPath === undefined ? {} : { oldPath: entry.oldPath }),
+        hash: contentHash(entry.headText),
+        text: entry.headText,
+        sections: sectionHashes(entry),
+      })),
+    };
+  }
   if ("documents" in request) {
     return {
       kind: "reset",

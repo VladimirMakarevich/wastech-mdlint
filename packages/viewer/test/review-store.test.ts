@@ -6,6 +6,7 @@ import {
   readFile,
   rm,
   stat,
+  symlink,
   utimes,
   writeFile,
 } from "node:fs/promises";
@@ -57,6 +58,16 @@ function store(
 
 function mark(relPath: string, text: string): MarkChange {
   return { kind: "mark", path: relPath, hash: contentHash(text), text };
+}
+
+// One document of a list a page sends to be marked as a whole.
+function listed(relPath: string, text: string, oldPath?: string) {
+  return {
+    path: relPath,
+    ...(oldPath === undefined ? {} : { oldPath }),
+    hash: contentHash(text),
+    text,
+  };
 }
 
 async function statusOf(
@@ -460,6 +471,146 @@ describe("ReviewStore", () => {
       ),
     ).toMatchObject({ format: 2, documents: {}, sections: {} });
   });
+
+  // Marking everything a page listed: what the reader had left is marked at the version the page
+  // shows, with its sections, under the path the document has now. A document the marks already
+  // count as reviewed - as it is, or through the name a rename took it from - keeps exactly the
+  // versions it had, in their order: marking it again would make an older text the newest reviewed
+  // one, and "since my last review" would then compare with the wrong version.
+  it("marks every listed document in one change, leaving the ones already reviewed as they are", async () => {
+    const target = store(await stateDir());
+    await saved(target, mark("kept.md", "k1\n"));
+    await saved(target, mark("kept.md", "k2\n"));
+    await saved(target, mark("guide.md", "v1\n"));
+    await saved(target, mark("old.md", "moved\n"));
+    await saved(target, mark("was.md", "r1\n"));
+    const sections = [
+      { key: "", hash: contentHash("intro") },
+      { key: "use", hash: contentHash("use") },
+    ];
+    await saved(target, {
+      kind: "mark-all",
+      documents: [
+        listed("kept.md", "k1\n"),
+        listed("guide.md", "v2\n"),
+        { ...listed("new.md", "new\n"), sections },
+        listed("moved.md", "moved\n", "old.md"),
+        listed("renamed.md", "r2\n", "was.md"),
+      ],
+    });
+    const index = JSON.parse(
+      await readFile(path.join(target.directory, "review.json"), "utf8"),
+    ) as { documents: unknown; sections: unknown };
+    expect(index.documents).toEqual({
+      "docs/guide.md": [contentHash("v2\n"), contentHash("v1\n")],
+      "docs/kept.md": [contentHash("k2\n"), contentHash("k1\n")],
+      "docs/new.md": [contentHash("new\n")],
+      "docs/old.md": [contentHash("moved\n")],
+      "docs/renamed.md": [contentHash("r2\n")],
+      "docs/was.md": [contentHash("r1\n")],
+    });
+    expect(index.sections).toEqual({
+      "docs/new.md": { "": [contentHash("intro")], use: [contentHash("use")] },
+    });
+    for (const entry of [
+      { path: "kept.md", text: "k1\n" },
+      { path: "guide.md", text: "v2\n" },
+      { path: "new.md", text: "new\n" },
+      { path: "moved.md", oldPath: "old.md", text: "moved\n" },
+      { path: "renamed.md", oldPath: "was.md", text: "r2\n" },
+    ]) {
+      expect(await statusOf(target, entry), entry.path).toEqual({
+        status: "reviewed",
+      });
+    }
+    expect(
+      (await readdir(path.join(target.directory, "texts"))).sort(),
+    ).toEqual(
+      ["k1\n", "k2\n", "v1\n", "v2\n", "new\n", "moved\n", "r1\n", "r2\n"]
+        .map((text) => `${contentHash(text)}.md`)
+        .sort(),
+    );
+  });
+
+  it("marks nothing of a list while another viewer holds the lock", async () => {
+    const target = store(await stateDir(), { lockWaitMs: 100 });
+    await saved(target, mark("kept.md", "kept\n"));
+    const index = path.join(target.directory, "review.json");
+    const before = await readFile(index, "utf8");
+    await writeFile(path.join(target.directory, "review.lock"), "12345\n");
+    expect(
+      await target.update({
+        kind: "mark-all",
+        documents: [listed("a.md", "a\n"), listed("b.md", "b\n")],
+      }),
+    ).toMatchObject({ ok: false, status: "busy" });
+    expect(await readFile(index, "utf8")).toBe(before);
+    expect(await readdir(path.join(target.directory, "texts"))).toEqual([
+      `${contentHash("kept\n")}.md`,
+    ]);
+  });
+
+  // @boundary-guard write-failure
+  //
+  // Marking a whole list writes a text per document before the index that refers to them, so a
+  // failure at the index comes after several files were created. Here the index is a link to a file
+  // in a folder that refuses new files, where its temporary copy has to go: every listed text is
+  // written, then the index fails. That must be reported as a failure, the index must be as it was,
+  // and every text this mark created must be gone again, with no temporary file or lock left. The
+  // same list goes through once the folder accepts files, which shows the index was the only thing
+  // in the way. A link and POSIX permissions are what make this happen, so it runs where both apply:
+  // not on Windows, and not as root, which the permissions do not stop.
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "takes back every text of a list whose index could not be written",
+    async () => {
+      const dir = await stateDir();
+      const target = store(dir);
+      await saved(target, mark("kept.md", "kept\n"));
+      const index = path.join(target.directory, "review.json");
+      const before = await readFile(index, "utf8");
+      const elsewhere = path.join(dir, "elsewhere");
+      await mkdir(elsewhere);
+      await writeFile(path.join(elsewhere, "review.json"), before);
+      await rm(index);
+      await symlink(path.join(elsewhere, "review.json"), index);
+      const change: MarkChange = {
+        kind: "mark-all",
+        documents: [
+          listed("a.md", "a\n"),
+          listed("b.md", "b\n"),
+          listed("c.md", "c\n"),
+        ],
+      };
+      await chmod(elsewhere, 0o500);
+      try {
+        expect(await target.update(change)).toEqual({
+          ok: false,
+          status: "failed",
+          message: expect.stringMatching(
+            /^The review mark could not be saved \([A-Z]+\); nothing was changed\.$/,
+          ),
+        });
+        expect(await readFile(index, "utf8")).toBe(before);
+        expect(await readdir(elsewhere)).toEqual(["review.json"]);
+        expect((await readdir(target.directory)).sort()).toEqual([
+          "review.json",
+          "texts",
+        ]);
+        expect(await readdir(path.join(target.directory, "texts"))).toEqual([
+          `${contentHash("kept\n")}.md`,
+        ]);
+      } finally {
+        await chmod(elsewhere, 0o700);
+      }
+      await saved(target, change);
+      expect(await readdir(path.join(target.directory, "texts"))).toHaveLength(
+        4,
+      );
+      expect(await statusOf(target, { path: "c.md", text: "c\n" })).toEqual({
+        status: "reviewed",
+      });
+    },
+  );
 
   // @boundary-guard write-failure
   //

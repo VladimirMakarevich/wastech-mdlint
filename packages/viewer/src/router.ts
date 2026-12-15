@@ -40,6 +40,7 @@ const CHANGE_ROUTES = new Set([
   "/api/config/save",
   "/api/config/open",
   "/api/review/mark",
+  "/api/review/mark-all",
   "/api/review/section",
   "/api/review/reset",
 ]);
@@ -338,6 +339,7 @@ export class ViewerRouter {
       await this.review.changeSectionMark(response, json.value);
     } else if (
       target === "/api/review/mark" ||
+      target === "/api/review/mark-all" ||
       target === "/api/review/reset"
     ) {
       await this.review.changeMarks(response, target, json.value);

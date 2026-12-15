@@ -1,17 +1,19 @@
 // The reader's review marks: the "Viewed" checkbox on each card of the Changes page and above a
-// changed document, the button that starts the review over, and the keys that move through what is
-// left. The server renders every status, so a page reads right without this script; the script only
+// changed document, the buttons that mark everything listed and that start the review over, and the
+// keys that move through what is left. The server renders every status, so a page reads right without this script; the script only
 // sends a mark and shows the answer - never a mark it was not told was saved.
 
 type ReviewStatus = "unreviewed" | "reviewed" | "changed";
 
+type SavedDocument = {
+  path: string;
+  review: { status: ReviewStatus; hash: string };
+  sections?: { key: string; status: ReviewStatus }[];
+};
+
 type Saved = {
   status: "saved";
-  documents: {
-    path: string;
-    review: { status: ReviewStatus; hash: string };
-    sections?: { key: string; status: ReviewStatus }[];
-  }[];
+  documents: SavedDocument[];
   section?: { key: string; status: ReviewStatus };
   left: number;
   total: number;
@@ -57,6 +59,13 @@ export function initReview(documentPath: string | undefined): void {
       void markSection(button, token);
     });
   }
+  const markAll = document.querySelector<HTMLButtonElement>(".review-mark-all");
+  if (markAll !== null) {
+    markAll.hidden = false;
+    markAll.addEventListener("click", () => {
+      void markAllReviewed(markAll, toggles, token);
+    });
+  }
   const reset = document.querySelector<HTMLButtonElement>(".review-reset");
   if (reset !== null) {
     reset.hidden = false;
@@ -90,12 +99,71 @@ async function mark(
     return;
   }
   const saved = answer as Saved;
-  const status = saved.documents[0]?.review.status ?? "unreviewed";
-  input.checked = status === "reviewed";
+  showDocument(toggle, saved.documents[0]);
+  showSections(saved.documents[0]?.sections ?? []);
+  showCount(saved);
+}
+
+// One document as the server answered for it: its box, its status and its sections' progress. A
+// document missing from the answer was not saved as reviewed, so it is not shown as one.
+function showDocument(
+  toggle: HTMLLabelElement,
+  saved: SavedDocument | undefined,
+): void {
+  const status = saved?.review.status ?? "unreviewed";
+  const input = toggle.querySelector("input");
+  if (input !== null) {
+    input.checked = status === "reviewed";
+  }
   say(toggle, "");
   showStatus(toggle, status);
-  showSections(saved.documents[0]?.sections ?? []);
-  showSectionProgress(toggle, saved.documents[0]?.sections ?? []);
+  showSectionProgress(toggle, saved?.sections ?? []);
+}
+
+/**
+ * Mark every document the page lists reviewed, in one request. Every card is sent, the reviewed ones
+ * too, each with the version the page showed: the server refuses the whole list if any of them
+ * changed since, so nothing is marked from a page that no longer shows what is on disk, and it
+ * leaves the ones already reviewed as they are. Asked first, as starting over is: taking it back
+ * is a reset or one box at a time.
+ */
+async function markAllReviewed(
+  button: HTMLButtonElement,
+  toggles: readonly HTMLLabelElement[],
+  token: string,
+): Promise<void> {
+  const left = toggles.filter(
+    (toggle) => toggle.querySelector("input")?.checked !== true,
+  ).length;
+  if (
+    !window.confirm(
+      `Mark ${left === 1 ? "the 1 document" : `all ${String(left)} documents`} left to review here as reviewed, each as this page shows it?`,
+    )
+  ) {
+    return;
+  }
+  button.disabled = true;
+  const answer = await post(token, "/api/review/mark-all", {
+    compare: toggles[0]?.dataset.compare,
+    documents: toggles.map((toggle) => ({
+      path: toggle.dataset.path,
+      hash: toggle.dataset.hash,
+    })),
+  });
+  button.disabled = false;
+  if (answer.status !== "saved") {
+    say(button, (answer as Refused).error);
+    return;
+  }
+  const saved = answer as Saved;
+  const byPath = new Map(saved.documents.map((entry) => [entry.path, entry]));
+  for (const toggle of toggles) {
+    const entry = byPath.get(toggle.dataset.path ?? "");
+    if (entry !== undefined) {
+      showDocument(toggle, entry);
+    }
+  }
+  say(button, "");
   showCount(saved);
 }
 
@@ -204,6 +272,12 @@ function showCount(saved: Saved): void {
     count.textContent = `${String(saved.total - saved.left)} of ${String(saved.total)} ${
       saved.total === 1 ? "document" : "documents"
     } reviewed`;
+  }
+  // Nothing left to mark once every document is reviewed, whichever way it got there; clearing one
+  // box gives the action back.
+  const markAll = document.querySelector<HTMLButtonElement>(".review-mark-all");
+  if (markAll !== null) {
+    markAll.disabled = saved.left === 0;
   }
 }
 

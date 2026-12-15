@@ -180,7 +180,24 @@ export type MarkChange =
   | {
       kind: "reset";
       documents: readonly { path: string; oldPath?: string; hash: string }[];
+    }
+  // Every document a page listed, marked as one mark would mark each - but a document the marks
+  // already count as reviewed as it is stays exactly as it was: the reader reviewed it, and marking
+  // it again would only reorder the versions its path remembers. `oldPath` is read only to tell
+  // that; a mark is always recorded under the path the document has now.
+  | {
+      kind: "mark-all";
+      documents: readonly {
+        path: string;
+        oldPath?: string;
+        hash: string;
+        text: string;
+        sections?: readonly SectionHash[];
+      }[];
     };
+
+/** A reviewed text a change needs kept, for the diff "since my last review". */
+type ReviewedText = { hash: string; text: string };
 
 export type StoreRead =
   | { ok: true; marks: ReviewMarks }
@@ -295,23 +312,34 @@ export class ReviewStore {
           ),
         ]),
       );
-      applyChange({ documents, sections }, change, this.keyOf);
+      const texts = applyChange({ documents, sections }, change, this.keyOf);
 
+      // Every text this change created is taken back if any later write fails - another text or the
+      // index - so a failed mark of many documents leaves the folder as it found it, not with the
+      // texts of the documents written before the one that failed.
       const created: string[] = [];
-      if (change.kind === "mark") {
-        const target = path.join(this.textsDir, `${change.hash}.md`);
+      const removeCreated = () =>
+        Promise.all(
+          created.map((target) => unlink(target).catch(() => undefined)),
+        );
+      // One after another, so two listed documents with the same text find it already written
+      // rather than both writing it.
+      for (const { hash, text } of texts) {
+        const target = path.join(this.textsDir, `${hash}.md`);
         const exists = await stat(target).then(
           () => true,
           () => false,
         );
-        if (!exists) {
-          try {
-            await writeFileAtomic(target, normalizeText(change.text));
-          } catch (error) {
-            return failed(error);
-          }
-          created.push(target);
+        if (exists) {
+          continue;
         }
+        try {
+          await writeFileAtomic(target, normalizeText(text));
+        } catch (error) {
+          await removeCreated();
+          return failed(error);
+        }
+        created.push(target);
       }
       try {
         await writeFileAtomic(
@@ -319,9 +347,7 @@ export class ReviewStore {
           serializeIndex(this.commonDir, documents, sections),
         );
       } catch (error) {
-        await Promise.all(
-          created.map((target) => unlink(target).catch(() => undefined)),
-        );
+        await removeCreated();
         return failed(error);
       }
       await this.dropUnreferencedTexts(documents);
@@ -462,15 +488,19 @@ export function cloneFolder(commonDir: string): string {
 
 type MarkState = { documents: Map<string, string[]>; sections: SectionMarks };
 
+// Applies a change to the marks read from the index, and answers the reviewed texts it recorded,
+// which must be kept before the index that refers to them is written.
 function applyChange(
   state: MarkState,
   change: MarkChange,
   keyOf: (relPath: string) => string,
-): void {
+): ReviewedText[] {
   const editor = new MarkEditor(state, keyOf);
+  let texts: ReviewedText[] = [];
   switch (change.kind) {
     case "mark":
       editor.mark(change);
+      texts = [change];
       break;
     case "unmark":
       editor.unmark(change);
@@ -481,8 +511,12 @@ function applyChange(
     case "reset":
       editor.reset(change);
       break;
+    case "mark-all":
+      texts = editor.markAll(change);
+      break;
   }
   dropEmpty(state);
+  return texts;
 }
 
 // The edits one change makes to the marks read from the index, before they are written back.
@@ -506,6 +540,30 @@ class MarkEditor {
     for (const section of change.sections ?? []) {
       this.markSection(key, section);
     }
+  }
+
+  // Which documents are already reviewed is judged on the marks as they were before this change, all
+  // of them first: two listed documents with the same text are then both marked under their own
+  // paths, rather than the second counting as reviewed only because the first was just marked.
+  markAll(change: Extract<MarkChange, { kind: "mark-all" }>): ReviewedText[] {
+    const before = new ReviewMarks(
+      this.state.documents,
+      this.state.sections,
+      this.keyOf,
+    );
+    const left = change.documents.filter(
+      (entry) => before.status(entry).status !== "reviewed",
+    );
+    for (const entry of left) {
+      this.mark({
+        kind: "mark",
+        path: entry.path,
+        hash: entry.hash,
+        text: entry.text,
+        ...(entry.sections === undefined ? {} : { sections: entry.sections }),
+      });
+    }
+    return left;
   }
 
   unmark(change: Extract<MarkChange, { kind: "unmark" }>): void {
