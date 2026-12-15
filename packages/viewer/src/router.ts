@@ -31,6 +31,12 @@ import type { ViewerContext } from "./viewer-context.js";
 // A config change or a review mark is at most a few kilobytes of JSON; anything far beyond that is
 // not one, and reading it into memory would cost the server for nothing.
 const MAX_CHANGE_BODY_BYTES = 256 * 1024;
+// A request about every document a page listed names each one with a 64-character hash, about
+// 100-150 bytes apiece: the cap above would refuse a branch of some 2,000 changed documents - a
+// generated-docs refresh, the very case marking them all at once is for. This one holds tens of
+// thousands and still bounds what a request can make the server read.
+const MAX_LIST_BODY_BYTES = 4 * 1024 * 1024;
+const LIST_ROUTES = new Set(["/api/review/mark-all", "/api/review/reset"]);
 
 // The only requests with a body the server acts on. Each computes from the config, writes it, opens
 // it in another program or records a review mark, so each passes the checks in
@@ -329,7 +335,11 @@ export class ViewerRouter {
     response: ServerResponse,
     target: string,
   ): Promise<void> {
-    const json = await this.readChangeBody(request, response);
+    const json = await this.readChangeBody(
+      request,
+      response,
+      LIST_ROUTES.has(target) ? MAX_LIST_BODY_BYTES : MAX_CHANGE_BODY_BYTES,
+    );
     if (json === undefined) {
       return;
     }
@@ -353,6 +363,7 @@ export class ViewerRouter {
   private async readChangeBody(
     request: IncomingMessage,
     response: ServerResponse,
+    limit: number,
   ): Promise<{ value: unknown } | undefined> {
     const token = this.ctx.changeToken;
     if (token === undefined) {
@@ -374,7 +385,7 @@ export class ViewerRouter {
       );
       return undefined;
     }
-    const body = await readBody(request, MAX_CHANGE_BODY_BYTES);
+    const body = await readBody(request, limit);
     if (body === undefined) {
       sendJson(
         response,

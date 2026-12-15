@@ -760,6 +760,41 @@ describe.skipIf(!hasGit)("review marks (requires git on PATH)", () => {
     });
   });
 
+  // A list names every document with a 64-character hash, so a branch of a few thousand changed
+  // documents - the case marking them all at once is for - is larger than the cap a single mark
+  // gets. Such a list must reach the review, which here refuses it for naming documents it does not
+  // hold, while a single mark that large and a list past its own cap are still refused unread.
+  it("reads a list of thousands of documents, and still refuses a body past its cap", async () => {
+    const dir = await stateDir();
+    const target = await open(dir);
+    const many = Array.from({ length: 3000 }, (_, index) => ({
+      path: `docs/generated/page-${String(index).padStart(5, "0")}.md`,
+      hash: contentHash(String(index)),
+    }));
+    const listBody = { compare: "branch", documents: many };
+    expect(JSON.stringify(listBody).length).toBeGreaterThan(256 * 1024);
+    for (const route of ["mark-all", "reset"] as const) {
+      const answer = await post(target, route, listBody);
+      expect(answer.status, route).toBe(409);
+      expect(JSON.parse(answer.body), route).toMatchObject({
+        status: "conflict",
+      });
+    }
+    const tooLarge = await post(target, "mark", {
+      path: "x".repeat(300 * 1024),
+      hash: contentHash(GUIDE),
+      reviewed: true,
+      compare: "branch",
+    });
+    expect(tooLarge.status).toBe(413);
+    const pastListCap = await post(target, "mark-all", {
+      compare: "branch",
+      documents: [{ path: "x".repeat(5 * 1024 * 1024), hash: contentHash("") }],
+    });
+    expect(pastListCap.status).toBe(413);
+    expect(await readdir(dir)).toEqual([]);
+  });
+
   it("marks only the documents a list names", async () => {
     const target = await open(await stateDir());
     const answer = await post(target, "mark-all", {

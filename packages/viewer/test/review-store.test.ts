@@ -477,13 +477,14 @@ describe("ReviewStore", () => {
   // count as reviewed - as it is, or through the name a rename took it from - keeps exactly the
   // versions it had, in their order: marking it again would make an older text the newest reviewed
   // one, and "since my last review" would then compare with the wrong version.
-  it("marks every listed document in one change, leaving the ones already reviewed as they are", async () => {
+  it("marks every listed document in one change, leaving the ones its own marks hold reviewed as they are", async () => {
     const target = store(await stateDir());
     await saved(target, mark("kept.md", "k1\n"));
     await saved(target, mark("kept.md", "k2\n"));
     await saved(target, mark("guide.md", "v1\n"));
     await saved(target, mark("old.md", "moved\n"));
     await saved(target, mark("was.md", "r1\n"));
+    await saved(target, mark("source.md", "same\n"));
     const sections = [
       { key: "", hash: contentHash("intro") },
       { key: "use", hash: contentHash("use") },
@@ -496,6 +497,9 @@ describe("ReviewStore", () => {
         { ...listed("new.md", "new\n"), sections },
         listed("moved.md", "moved\n", "old.md"),
         listed("renamed.md", "r2\n", "was.md"),
+        // Reviewed only because another path holds the same text: marked under its own path too,
+        // or it would turn unreviewed once newer versions of that other path push the text out.
+        listed("copy.md", "same\n"),
       ],
     });
     const index = JSON.parse(
@@ -506,7 +510,9 @@ describe("ReviewStore", () => {
       "docs/kept.md": [contentHash("k2\n"), contentHash("k1\n")],
       "docs/new.md": [contentHash("new\n")],
       "docs/old.md": [contentHash("moved\n")],
+      "docs/copy.md": [contentHash("same\n")],
       "docs/renamed.md": [contentHash("r2\n")],
+      "docs/source.md": [contentHash("same\n")],
       "docs/was.md": [contentHash("r1\n")],
     });
     expect(index.sections).toEqual({
@@ -526,7 +532,17 @@ describe("ReviewStore", () => {
     expect(
       (await readdir(path.join(target.directory, "texts"))).sort(),
     ).toEqual(
-      ["k1\n", "k2\n", "v1\n", "v2\n", "new\n", "moved\n", "r1\n", "r2\n"]
+      [
+        "k1\n",
+        "k2\n",
+        "v1\n",
+        "v2\n",
+        "new\n",
+        "moved\n",
+        "r1\n",
+        "r2\n",
+        "same\n",
+      ]
         .map((text) => `${contentHash(text)}.md`)
         .sort(),
     );

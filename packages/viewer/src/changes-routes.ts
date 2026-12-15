@@ -173,11 +173,12 @@ export class ChangesRoutes {
   }
 
   // Records that the reader reviewed a document, or takes that back, or marks every document a page
-  // listed reviewed, or forgets all their marks. The text marked is always the one this server's
-  // review holds for the page's comparison, never one the request supplies, and only when its hash
-  // is the one the page showed: a reader can mark exactly the version they saw, as a config save
-  // applies only to the version the page edited. A list is one write and one answer, every
-  // document's status in it, so the page and every other open page see all of it at once.
+  // listed reviewed, or forgets the marks of every document a page listed - those alone, not the
+  // whole store. The text marked is always the one this server's review holds for the page's
+  // comparison, never one the request supplies, and only when its hash is the one the page showed:
+  // a reader can mark exactly the version they saw, as a config save applies only to the version
+  // the page edited. A list is one write and one answer, every document's status in it, and one
+  // event that tells every other open page to read the marks again.
   async changeMarks(
     response: ServerResponse,
     target: string,

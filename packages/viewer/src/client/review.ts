@@ -1,7 +1,9 @@
 // The reader's review marks: the "Viewed" checkbox on each card of the Changes page and above a
 // changed document, the buttons that mark everything listed and that start the review over, and the
-// keys that move through what is left. The server renders every status, so a page reads right without this script; the script only
-// sends a mark and shows the answer - never a mark it was not told was saved.
+// keys that move through what is left. The server renders every status, so a page reads right
+// without this script; the script only sends a mark and shows the answer - never a mark it was not
+// told was saved. A mark saved anywhere - another tab, another page - is shown here too, through
+// `refreshMarks`, so a page left open never offers to mark what is already marked.
 
 type ReviewStatus = "unreviewed" | "reviewed" | "changed";
 
@@ -25,8 +27,17 @@ type ChangedDocument = {
   path: string;
   status: "A" | "M" | "D" | "R";
   anchor: string;
-  review: { status: ReviewStatus } | null;
+  review: {
+    status: ReviewStatus;
+    hash: string;
+    sections: SectionProgress;
+  } | null;
 };
+
+// How many of a document's sections are viewed as they are now, out of all of them.
+type SectionProgress = { reviewed: number; total: number };
+
+type Count = { left: number; total: number };
 
 const CHIP_TEXT: Record<Exclude<ReviewStatus, "unreviewed">, string> = {
   reviewed: "Reviewed",
@@ -78,6 +89,74 @@ export function initReview(documentPath: string | undefined): void {
   });
 }
 
+/**
+ * Show the marks as the server now holds them, after a mark saved on any page. Only a document still
+ * at the version this page shows is updated: one that changed since keeps what the page drew, as
+ * the page is stale there and a mark sent from it is refused until it is reloaded. Called from the
+ * page's composition root on the server's review event rather than subscribed here, because a
+ * module that listens for server events may reload the page only through the live-reload guard,
+ * and this one reloads directly after a reset the reader asked for.
+ */
+export async function refreshMarks(): Promise<void> {
+  const toggles = [
+    ...document.querySelectorAll<HTMLLabelElement>(".review-toggle"),
+  ];
+  if (document.querySelector('meta[name="wastech-change-token"]') === null) {
+    return;
+  }
+  const compare = toggles[0]?.dataset.compare;
+  if (compare === undefined) {
+    return;
+  }
+  const held = await heldMarks(compare);
+  if (held === undefined) {
+    return;
+  }
+  for (const toggle of toggles) {
+    const now = held.documents.get(toggle.dataset.path ?? "");
+    if (now !== undefined && now.hash === toggle.dataset.hash) {
+      showDocument(toggle, now.status, now.sections);
+    }
+  }
+  showCount(held.count);
+}
+
+type HeldMark = NonNullable<ChangedDocument["review"]>;
+
+// The marks `/api/changes` reports for one comparison, keyed by path, or `undefined` while there
+// are none to show: the server restarting, or marks unavailable there.
+async function heldMarks(
+  compare: string,
+): Promise<{ documents: Map<string, HeldMark>; count: Count } | undefined> {
+  let data: {
+    documents?: ChangedDocument[];
+    review?: ({ state: string } & Partial<Count>) | null;
+  };
+  try {
+    const query = new URLSearchParams({ compare }).toString();
+    data = (await (await fetch(`/api/changes?${query}`)).json()) as typeof data;
+  } catch {
+    // The next event or a reload shows the marks.
+    return undefined;
+  }
+  const review = data.review;
+  if (
+    review?.state !== "ready" ||
+    review.left === undefined ||
+    review.total === undefined
+  ) {
+    return undefined;
+  }
+  return {
+    documents: new Map(
+      (data.documents ?? []).flatMap((entry) =>
+        entry.review === null ? [] : [[entry.path, entry.review] as const],
+      ),
+    ),
+    count: { left: review.left, total: review.total },
+  };
+}
+
 async function mark(
   toggle: HTMLLabelElement,
   input: HTMLInputElement,
@@ -99,25 +178,38 @@ async function mark(
     return;
   }
   const saved = answer as Saved;
-  showDocument(toggle, saved.documents[0]);
+  showSaved(toggle, saved.documents[0]);
   showSections(saved.documents[0]?.sections ?? []);
   showCount(saved);
 }
 
-// One document as the server answered for it: its box, its status and its sections' progress. A
-// document missing from the answer was not saved as reviewed, so it is not shown as one.
-function showDocument(
+// One document as a save answered for it. A document missing from the answer was not saved as
+// reviewed, so it is not shown as one.
+function showSaved(
   toggle: HTMLLabelElement,
   saved: SavedDocument | undefined,
 ): void {
-  const status = saved?.review.status ?? "unreviewed";
+  const sections = saved?.sections ?? [];
+  showDocument(toggle, saved?.review.status ?? "unreviewed", {
+    reviewed: sections.filter((section) => section.status === "reviewed")
+      .length,
+    total: sections.length,
+  });
+}
+
+// One document's box, status and sections' progress.
+function showDocument(
+  toggle: HTMLLabelElement,
+  status: ReviewStatus,
+  sections: SectionProgress,
+): void {
   const input = toggle.querySelector("input");
   if (input !== null) {
     input.checked = status === "reviewed";
   }
   say(toggle, "");
   showStatus(toggle, status);
-  showSectionProgress(toggle, saved?.sections ?? []);
+  showSectionProgress(toggle, sections);
 }
 
 /**
@@ -160,7 +252,7 @@ async function markAllReviewed(
   for (const toggle of toggles) {
     const entry = byPath.get(toggle.dataset.path ?? "");
     if (entry !== undefined) {
-      showDocument(toggle, entry);
+      showSaved(toggle, entry);
     }
   }
   say(button, "");
@@ -168,30 +260,26 @@ async function markAllReviewed(
 }
 
 /**
- * The card's "2 of 5 sections", restated from the sections the server answered with: marking a
- * document as a whole marks or clears its sections with it, so the count the page was served with
- * no longer holds. Shown under the same rule as the server's: only while some are viewed and some
- * are not.
+ * The card's "2 of 5 sections", restated from what the server answered: marking a document as a
+ * whole marks or clears its sections with it, so the count the page was served with no longer
+ * holds. Shown under the same rule as the server's: only while some are viewed and some are not.
  */
 function showSectionProgress(
   toggle: HTMLLabelElement,
-  sections: readonly { status: ReviewStatus }[],
+  { reviewed, total }: SectionProgress,
 ): void {
   const card = toggle.closest<HTMLElement>(".change-card");
   if (card === null) {
     return;
   }
   card.querySelector(":scope > header .review-sections")?.remove();
-  const reviewed = sections.filter(
-    (section) => section.status === "reviewed",
-  ).length;
-  if (reviewed === 0 || reviewed === sections.length) {
+  if (reviewed === 0 || reviewed === total) {
     return;
   }
   const progress = document.createElement("span");
   progress.className = "review-sections";
   progress.title = "Sections viewed from the document's outline";
-  progress.textContent = `${String(reviewed)} of ${String(sections.length)} sections`;
+  progress.textContent = `${String(reviewed)} of ${String(total)} sections`;
   card.querySelector(":scope > header .change-stats")?.before(progress);
 }
 
@@ -266,7 +354,7 @@ function showSections(
   }
 }
 
-function showCount(saved: Saved): void {
+function showCount(saved: Count): void {
   const count = document.querySelector(".changes-review-count");
   if (count !== null) {
     count.textContent = `${String(saved.total - saved.left)} of ${String(saved.total)} ${

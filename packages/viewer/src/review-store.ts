@@ -1,5 +1,13 @@
 import { createHash } from "node:crypto";
-import { mkdir, open, readdir, readFile, stat, unlink } from "node:fs/promises";
+import {
+  mkdir,
+  open,
+  readdir,
+  readFile,
+  stat,
+  unlink,
+  utimes,
+} from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -49,9 +57,14 @@ const FORMAT = 2;
 // few, so a document reviewed on many branches over months does not keep every text it ever had.
 const VERSIONS_PER_PATH = 10;
 
-// A write holds the lock for milliseconds. One older than this was left by a viewer that died while
-// writing, and is taken over rather than blocking every mark until someone deletes it by hand.
+// A write of one mark holds the lock for milliseconds. One older than this was left by a viewer that
+// died while writing, and is taken over rather than blocking every mark until someone deletes it by
+// hand. A write that runs longer - marking every document of a large branch writes a text for each,
+// which a virus scanner checking every new file can stretch past this - keeps its lock fresh while
+// it works, or another viewer would take the lock over and one of the two would lose its marks.
 const LOCK_STALE_MS = 10_000;
+// How often a long write touches its lock: well within the time after which it would count as left.
+const LOCK_REFRESH_MS = 1_000;
 const LOCK_RETRY_MS = 25;
 const LOCK_WAIT_MS = 3_000;
 
@@ -181,7 +194,7 @@ export type MarkChange =
       kind: "reset";
       documents: readonly { path: string; oldPath?: string; hash: string }[];
     }
-  // Every document a page listed, marked as one mark would mark each - but a document the marks
+  // Every document a page listed, marked as one mark would mark each - but a document its own marks
   // already count as reviewed as it is stays exactly as it was: the reader reviewed it, and marking
   // it again would only reorder the versions its path remembers. `oldPath` is read only to tell
   // that; a mark is always recorded under the path the document has now.
@@ -324,7 +337,14 @@ export class ReviewStore {
         );
       // One after another, so two listed documents with the same text find it already written
       // rather than both writing it.
+      let touched = Date.now();
       for (const { hash, text } of texts) {
+        if (Date.now() - touched > LOCK_REFRESH_MS) {
+          touched = Date.now();
+          const now = new Date(touched);
+          // A lock that cannot be touched is still held; at worst it ages as it did before.
+          await utimes(this.lockPath, now, now).catch(() => undefined);
+        }
         const target = path.join(this.textsDir, `${hash}.md`);
         const exists = await stat(target).then(
           () => true,
@@ -542,18 +562,37 @@ class MarkEditor {
     }
   }
 
-  // Which documents are already reviewed is judged on the marks as they were before this change, all
-  // of them first: two listed documents with the same text are then both marked under their own
-  // paths, rather than the second counting as reviewed only because the first was just marked.
+  // A document is left as it is only when its own marks already say it is reviewed: its text under
+  // its path or the path it was renamed from, or every one of its sections. One reviewed only
+  // because another path holds the same text is marked under its own path too - that other path
+  // keeps a few versions only, and once newer ones push this text out the document would turn
+  // unreviewed again without the reader touching it. Judged on the marks as they were before this
+  // change, all documents first, so one listed document just marked never decides for another.
   markAll(change: Extract<MarkChange, { kind: "mark-all" }>): ReviewedText[] {
     const before = new ReviewMarks(
       this.state.documents,
       this.state.sections,
       this.keyOf,
     );
-    const left = change.documents.filter(
-      (entry) => before.status(entry).status !== "reviewed",
-    );
+    const left = change.documents.filter((entry) => {
+      const own = this.keysOf(entry).flatMap(
+        (key) => this.state.documents.get(key) ?? [],
+      );
+      const sections = entry.sections ?? [];
+      const bySections =
+        sections.length > 0 &&
+        sections.every(
+          (section) =>
+            before.sectionStatus({
+              path: entry.path,
+              ...(entry.oldPath === undefined
+                ? {}
+                : { oldPath: entry.oldPath }),
+              ...section,
+            }) === "reviewed",
+        );
+      return !own.includes(entry.hash) && !bySections;
+    });
     for (const entry of left) {
       this.mark({
         kind: "mark",
