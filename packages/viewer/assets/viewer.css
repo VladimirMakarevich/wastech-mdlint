@@ -208,6 +208,7 @@ a:hover {
 .prompt-menu,
 .code-copy,
 .config-open-button,
+.review-mark-all,
 .review-reset,
 .config-editor button:not(.segment),
 .filter-actions button,
@@ -237,6 +238,7 @@ a:hover {
 .prompt-menu[aria-expanded="true"],
 .code-copy:hover,
 .config-open-button:hover:not(:disabled),
+.review-mark-all:hover:not(:disabled),
 .review-reset:hover:not(:disabled),
 .config-editor button:not(.segment):hover:not(:disabled),
 .filter-actions button:hover,
@@ -245,6 +247,7 @@ a:hover {
 }
 
 .config-open-button:disabled,
+.review-mark-all:disabled,
 .review-reset:disabled,
 .config-editor button:not(.segment):disabled {
   opacity: 0.5;
@@ -812,6 +815,7 @@ a:hover {
 }
 
 :root[data-script] .review-toggle[hidden],
+:root[data-script] .review-mark-all[hidden],
 :root[data-script] .review-reset[hidden],
 :root[data-script] .prompt-menu[hidden] {
   display: inline-flex;
@@ -4000,9 +4004,10 @@ a:hover {
   user-select: none;
 }
 
-/* Both are laid out as flex boxes, which would otherwise show them before the script that makes them
+/* All are laid out as flex boxes, which would otherwise show them before the script that makes them
    work has run. */
 .review-toggle[hidden],
+.review-mark-all[hidden],
 .review-reset[hidden] {
   display: none;
 }
@@ -4048,6 +4053,7 @@ a:hover {
    switches would be captions beside controls nobody can press. */
 @media print {
   .review-toggle,
+  .review-mark-all,
   .review-reset,
   .changes-since,
   .changes-banner-controls,

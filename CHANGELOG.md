@@ -6,6 +6,10 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- The viewer's Changes page has a **Mark all reviewed** button beside **Reset review**: one click, after a confirmation, marks every changed document the page lists reviewed, each at the version the page shows and its sections with it, so a branch that touches many files - a rename sweep, a generated-docs refresh, a formatting pass - no longer takes a click per card. A document already reviewed as it is keeps its marks as they were. If any listed document changed since the page was drawn, nothing is marked and the page asks for a reload, as a single mark does. It is one write and one update to every open page, sent as `POST /api/review/mark-all` with the same body as a reset, and the button is greyed out once nothing is left to review.
+
 ## [0.6.2]
 
 ### Added

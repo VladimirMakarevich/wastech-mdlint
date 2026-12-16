@@ -247,7 +247,14 @@ function renderReviewProgress(result: Review, marks: ReviewMarksView): Element {
       "span.changes-review-count",
       `${String(result.documents.length - marks.left)} of ${plural(result.documents.length, "document")} reviewed`,
     ),
-    // Starting over needs the script that sends the request, so it is hidden until then.
+    // Both buttons need the script that sends their request, so they are hidden until then. Marking
+    // everything is disabled rather than hidden while nothing is left: the page script shows these
+    // buttons before it runs so the line does not shift, and the reader learns the action exists.
+    h(
+      "button.review-mark-all",
+      { type: "button", hidden: true, disabled: marks.left === 0 },
+      "Mark all reviewed",
+    ),
     h("button.review-reset", { type: "button", hidden: true }, "Reset review"),
   ]);
 }

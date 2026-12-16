@@ -14,11 +14,11 @@ import { initDisplaySettings } from "./display-settings.js";
 import { initGraph, initLocalGraph } from "./graph.js";
 import { initHistory } from "./history.js";
 import { initImageZoom } from "./image-zoom.js";
-import { initLiveReload } from "./live-reload.js";
+import { initLiveReload, onServerEvent } from "./live-reload.js";
 import { initNavigationFeedback } from "./navigation-feedback.js";
 import { initOpenConfig } from "./open-config.js";
 import { initOutlineSpy } from "./outline-spy.js";
-import { initReview } from "./review.js";
+import { initReview, refreshMarks } from "./review.js";
 import { initSearch } from "./search.js";
 import { initSourceLines } from "./source-lines.js";
 import { initThemeToggle } from "./theme-toggle.js";
@@ -54,6 +54,10 @@ initChanges();
 initChangeMarks();
 initBannerHeight();
 initReview(documentPath);
+// A mark saved on another page or tab: this page's boxes, statuses and count follow it.
+onServerEvent("review", () => {
+  void refreshMarks();
+});
 initHistory();
 initDiffExpand();
 initDashboard();

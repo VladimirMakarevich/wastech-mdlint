@@ -87,7 +87,7 @@ async function start(
 // A mark request exactly as the page script sends one.
 function post(
   target: Viewer,
-  route: "mark" | "reset" | "section",
+  route: "mark" | "mark-all" | "reset" | "section",
   body: unknown,
   headers: Record<string, string> = {},
 ): Promise<Response> {
@@ -121,6 +121,15 @@ async function changes(target: Viewer, query = ""): Promise<ChangesPayload> {
   return JSON.parse(
     (await send(target.port, `/api/changes${query}`)).body,
   ) as ChangesPayload;
+}
+
+// Every document a Changes payload lists, with the hash of the version it shows, as the page's
+// list requests name them.
+function listed(payload: ChangesPayload): { path: string; hash?: string }[] {
+  return payload.documents.map((entry) => ({
+    path: entry.path,
+    hash: entry.review?.hash,
+  }));
 }
 
 async function statuses(target: Viewer): Promise<Record<string, string>> {
@@ -506,11 +515,18 @@ describe.skipIf(!hasGit)("review marks (requires git on PATH)", () => {
       post(target, "mark", body, { "X-Wastech-Viewer-Token": "" }),
       post(target, "mark", body, { "Content-Type": "text/plain" }),
       post(target, "mark", body, { "Sec-Fetch-Site": "cross-site" }),
+      post(
+        target,
+        "mark-all",
+        { compare: "branch", documents: [] },
+        { "X-Wastech-Viewer-Token": "" },
+      ),
     ]);
     expect(refusals.map((response) => response.status)).toEqual([
-      403, 403, 415, 403,
+      403, 403, 415, 403, 403,
     ]);
     expect((await send(target.port, "/api/review/mark")).status).toBe(405);
+    expect((await send(target.port, "/api/review/mark-all")).status).toBe(405);
     expect(await readdir(dir)).toEqual([]);
   });
 
@@ -628,28 +644,214 @@ describe.skipIf(!hasGit)("review marks (requires git on PATH)", () => {
     ]);
   });
 
+  // @boundary-guard host-parity
+  // Marking every document a page listed: one request, one answer carrying each document's status
+  // and the count left. The page's rows, read back from their `data-review` attributes, its count
+  // line and its button, the API's fields and the answer itself must describe the same outcome, so
+  // a status computed one way for the answer and another for the page shows up as a difference.
+  it("marks every listed document in one request, and the answer, the page and the API agree", async () => {
+    const target = await open(await stateDir());
+    expect((await send(target.port, "/changes")).body).toContain(
+      '<button class="review-mark-all" type="button" hidden>Mark all reviewed</button>',
+    );
+    // One document reviewed already: the request still lists it, as the page sends every card.
+    expect((await markGuide(target)).status).toBe(200);
+    const answer = await post(target, "mark-all", {
+      compare: "branch",
+      documents: listed(await changes(target)),
+    });
+    expect(answer.status).toBe(200);
+    const saved = JSON.parse(answer.body) as {
+      status: string;
+      documents: {
+        path: string;
+        review: { status: string; hash: string };
+        sections: { key: string; status: string }[];
+      }[];
+      left: number;
+      total: number;
+    };
+    expect(saved).toMatchObject({ status: "saved", left: 0, total: 3 });
+    const answered = Object.fromEntries(
+      saved.documents.map((entry) => [entry.path, entry.review.status]),
+    );
+    expect(
+      saved.documents.find((entry) => entry.path === "docs/guide.md"),
+    ).toEqual({
+      path: "docs/guide.md",
+      review: { status: "reviewed", hash: contentHash(GUIDE) },
+      sections: [{ key: "", status: "reviewed" }],
+    });
+    const api = await statuses(target);
+    expect(api).toEqual({
+      "docs/guide.md": "reviewed",
+      "docs/gone.md": "reviewed",
+      "docs/new.md": "reviewed",
+    });
+    expect(answered).toEqual(api);
+    expect((await changes(target)).review).toEqual({
+      state: "ready",
+      left: 0,
+      total: 3,
+    });
+    const page = (await send(target.port, "/changes")).body;
+    const rows = Object.fromEntries(
+      [
+        ...page.matchAll(
+          /<li data-review="([a-z]+)">[\s\S]*?<a href="#change\.([^"]+)">/g,
+        ),
+      ].map((match) => [decodeURIComponent(match[2]!), match[1]!]),
+    );
+    expect(rows).toEqual(api);
+    expect(page).toContain("3 of 3 documents reviewed");
+    expect(page).toContain(
+      '<button class="review-mark-all" type="button" hidden disabled>Mark all reviewed</button>',
+    );
+  });
+
+  it("marks nothing from a list when one document is not the version the page showed", async () => {
+    const dir = await stateDir();
+    const target = await open(dir);
+    const documents = listed(await changes(target));
+    const stale = await post(target, "mark-all", {
+      compare: "branch",
+      documents: documents.map((entry) =>
+        entry.path === "docs/guide.md"
+          ? { ...entry, hash: contentHash("# Guide\n\nThe old text.\n") }
+          : entry,
+      ),
+    });
+    expect(stale.status).toBe(409);
+    expect(JSON.parse(stale.body)).toEqual({
+      status: "conflict",
+      error:
+        "The document changed since this page showed it. Reload the page to review the version there now.",
+    });
+    const outside = await post(target, "mark-all", {
+      compare: "branch",
+      documents: [
+        ...documents,
+        {
+          path: "README.md",
+          hash: contentHash("# Fixture\n\n[Guide](docs/guide.md)\n"),
+        },
+      ],
+    });
+    expect(outside.status).toBe(409);
+    // Everything here is committed, so the uncommitted comparison lists none of these documents.
+    const notUncommitted = await post(target, "mark-all", {
+      compare: "uncommitted",
+      documents,
+    });
+    expect(notUncommitted.status).toBe(409);
+    for (const shapeless of [
+      { compare: "branch", documents: [{ path: "docs/guide.md" }] },
+      { compare: "branch", documents, reviewed: true },
+      { compare: "branch" },
+    ]) {
+      const refused = await post(target, "mark-all", shapeless);
+      expect(refused.status, JSON.stringify(shapeless)).toBe(400);
+    }
+    expect(await readdir(dir)).toEqual([]);
+    expect(await statuses(target)).toEqual({
+      "docs/guide.md": "unreviewed",
+      "docs/gone.md": "unreviewed",
+      "docs/new.md": "unreviewed",
+    });
+  });
+
+  // A list names every document with a 64-character hash, so a branch of a few thousand changed
+  // documents - the case marking them all at once is for - is larger than the cap a single mark
+  // gets. Such a list must reach the review, which here refuses it for naming documents it does not
+  // hold, while a single mark that large and a list past its own cap are still refused unread.
+  it("reads a list of thousands of documents, and still refuses a body past its cap", async () => {
+    const dir = await stateDir();
+    const target = await open(dir);
+    const many = Array.from({ length: 3000 }, (_, index) => ({
+      path: `docs/generated/page-${String(index).padStart(5, "0")}.md`,
+      hash: contentHash(String(index)),
+    }));
+    const listBody = { compare: "branch", documents: many };
+    expect(JSON.stringify(listBody).length).toBeGreaterThan(256 * 1024);
+    for (const route of ["mark-all", "reset"] as const) {
+      const answer = await post(target, route, listBody);
+      expect(answer.status, route).toBe(409);
+      expect(JSON.parse(answer.body), route).toMatchObject({
+        status: "conflict",
+      });
+    }
+    const tooLarge = await post(target, "mark", {
+      path: "x".repeat(300 * 1024),
+      hash: contentHash(GUIDE),
+      reviewed: true,
+      compare: "branch",
+    });
+    expect(tooLarge.status).toBe(413);
+    const pastListCap = await post(target, "mark-all", {
+      compare: "branch",
+      documents: [{ path: "x".repeat(5 * 1024 * 1024), hash: contentHash("") }],
+    });
+    expect(pastListCap.status).toBe(413);
+    expect(await readdir(dir)).toEqual([]);
+  });
+
+  it("marks only the documents a list names", async () => {
+    const target = await open(await stateDir());
+    const answer = await post(target, "mark-all", {
+      compare: "branch",
+      documents: listed(await changes(target)).filter(
+        (entry) => entry.path !== "docs/gone.md",
+      ),
+    });
+    expect(JSON.parse(answer.body)).toMatchObject({
+      status: "saved",
+      left: 1,
+      total: 3,
+    });
+    expect(await statuses(target)).toEqual({
+      "docs/guide.md": "reviewed",
+      "docs/gone.md": "unreviewed",
+      "docs/new.md": "reviewed",
+    });
+    expect((await send(target.port, "/changes")).body).toContain(
+      '<button class="review-mark-all" type="button" hidden>Mark all reviewed</button>',
+    );
+  });
+
   // @boundary-guard write-failure
   //
   // A state directory that cannot hold the marks - here a regular file in its place, which refuses
-  // the folder the first mark creates on every platform. The request must say the mark failed, not
-  // that it was saved; the file in the way must be untouched with nothing left beside it; and the
-  // page, which draws a mark only from what the server stored, must not show the document reviewed.
+  // the folder the first mark creates on every platform. A mark of one document and a mark of every
+  // listed one must each say it failed, not that it was saved; the file in the way must be untouched
+  // with nothing left beside it; and the page, which draws a mark only from what the server stored,
+  // must not show any document reviewed.
   it("reports a mark it could not store, and shows nothing as marked", async () => {
     const parent = await stateDir();
     const blocked = path.join(parent, "state");
     await writeFile(blocked, "not a folder\n");
     const target = await open(blocked);
-    const answer = await markGuide(target);
-    expect(answer.status).toBe(500);
-    expect(JSON.parse(answer.body)).toEqual({
+    const failure = {
       status: "failed",
       error: expect.stringMatching(
         /^The review mark could not be saved \([A-Z]+\); nothing was changed\.$/,
       ),
+    };
+    const answer = await markGuide(target);
+    expect(answer.status).toBe(500);
+    expect(JSON.parse(answer.body)).toEqual(failure);
+    const all = await post(target, "mark-all", {
+      compare: "branch",
+      documents: listed(await changes(target)),
     });
+    expect(all.status).toBe(500);
+    expect(JSON.parse(all.body)).toEqual(failure);
     expect(await readdir(parent)).toEqual(["state"]);
     expect(await readFile(blocked, "utf8")).toBe("not a folder\n");
-    expect((await statuses(target))["docs/guide.md"]).toBe("unreviewed");
+    expect(await statuses(target)).toEqual({
+      "docs/guide.md": "unreviewed",
+      "docs/gone.md": "unreviewed",
+      "docs/new.md": "unreviewed",
+    });
     expect((await send(target.port, "/changes")).body).not.toContain(
       'data-review="reviewed"',
     );
