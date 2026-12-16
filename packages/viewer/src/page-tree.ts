@@ -3,8 +3,10 @@ import { h } from "hastscript";
 
 import { compareStrings } from "@wastech-mdlint/core";
 
+import { deletedDocumentHref } from "./change-banner.js";
 import { documentHref } from "./render-document.js";
 import {
+  type ChangedFile,
   changeLetter,
   findingsBadge,
   reviewDot,
@@ -12,12 +14,24 @@ import {
 } from "./tree-marks.js";
 
 // The document tree every page carries, with the marks beside its files.
+//
+// Besides the documents on disk it has a row for each document the branch deleted, at the path it
+// had, among the files that were its neighbours. The review lists and counts those documents like
+// every other change, so a tree that showed only the files on disk listed fewer changes than the
+// review it marks, and a reviewer working down the tree never met the deletions. Their folders are
+// drawn even where nothing else is left in them, for the same reason.
+
+type TreeFile = {
+  path: string;
+  // Set for a document the branch deleted: it has no page, and leads to its card on the Changes page.
+  deleted?: ChangedFile;
+};
 
 type DirectoryNode = {
   name: string;
   path: string;
   directories: Map<string, DirectoryNode>;
-  files: string[];
+  files: TreeFile[];
 };
 
 // What the tree is drawn with: the page's own document, which it opens the folders toward, and each
@@ -43,13 +57,18 @@ export function renderTree(
     files: [],
   };
   for (const relPath of paths) {
-    let directory = root;
-    for (const segment of relPath.split("/").slice(0, -1)) {
-      directory = childDirectory(directory, segment);
-    }
-    directory.files.push(relPath);
+    place(root, { path: relPath });
   }
   const changes = [...(marks?.changes?.files ?? [])];
+  const onDisk = new Set(paths);
+  for (const [relPath, file] of changes) {
+    // A path that is a document again has its own row. The review is dropped as soon as the work
+    // tree changes, but a page drawn between the corpus taking a restored file in and that moment
+    // would otherwise list the file twice.
+    if (file.status === "D" && !onDisk.has(relPath)) {
+      place(root, { path: relPath, deleted: file });
+    }
+  }
   return renderDirectory(root, {
     currentPath,
     marks,
@@ -63,6 +82,14 @@ export function renderTree(
       ),
     ),
   });
+}
+
+function place(root: DirectoryNode, file: TreeFile): void {
+  let directory = root;
+  for (const segment of file.path.split("/").slice(0, -1)) {
+    directory = childDirectory(directory, segment);
+  }
+  directory.files.push(file);
 }
 
 function childDirectory(directory: DirectoryNode, segment: string) {
@@ -101,14 +128,16 @@ function flagsOf(relPath: string, tree: TreeContext) {
   };
 }
 
-// Folders before files, each in code-point order, the way an editor's file tree reads. Only the
-// folders on the way to the current document start open: a few hundred documents fully expanded
-// bury the one being read.
+// Folders before files, each in code-point order, the way an editor's file tree reads; a deleted
+// document sorts with the files on disk, so it shows where it was. Only the folders on the way to the
+// current document start open: a few hundred documents fully expanded bury the one being read.
 function renderDirectory(directory: DirectoryNode, tree: TreeContext): Element {
   const directories = [...directory.directories.values()].sort((a, b) =>
     compareStrings(a.name, b.name),
   );
-  const files = [...directory.files].sort(compareStrings);
+  const files = [...directory.files].sort((a, b) =>
+    compareStrings(a.path, b.path),
+  );
   return h("ul.tree", [
     ...directories.map((child) =>
       h("li", flagsOf(child.path, tree), [
@@ -130,7 +159,11 @@ function renderDirectory(directory: DirectoryNode, tree: TreeContext): Element {
       ]),
     ),
     ...files.map((file) =>
-      h("li", flagsOf(file, tree), [fileLink(file, tree)]),
+      h("li", flagsOf(file.path, tree), [
+        file.deleted === undefined
+          ? fileLink(file.path, tree)
+          : deletedLink(file.path, file.deleted),
+      ]),
     ),
   ]);
 }
@@ -157,6 +190,22 @@ function fileLink(file: string, tree: TreeContext): Element {
       changed === undefined ? undefined : changeLetter(changed),
       changed === undefined ? undefined : reviewDot(changed.review),
       counts === undefined ? undefined : findingsBadge(counts),
+    ],
+  );
+}
+
+// A deleted document's row: its name, struck through by the stylesheet, its letter and its review
+// dot, but never a findings count, as the linter no longer reads it. Its path is carried apart from
+// the link, which names the Changes page rather than the document, so the page script can redraw its
+// marks and tell which deletions the tree already shows.
+function deletedLink(file: string, changed: ChangedFile): Element {
+  return h(
+    "a.tree-deleted",
+    { href: deletedDocumentHref(file), title: file, dataPath: file },
+    [
+      h("span.tree-name", file.split("/").pop() ?? file),
+      changeLetter(changed),
+      reviewDot(changed.review),
     ],
   );
 }

@@ -164,7 +164,13 @@ function markDestination(url: URL): void {
     for (const link of container.querySelectorAll<HTMLAnchorElement>(
       "a.segment, .tree a[href]",
     )) {
-      if (new URL(link.href).pathname === url.pathname) {
+      const target = new URL(link.href);
+      // Every deleted document's row leads to the Changes page, told apart only by the card it
+      // opens: compared by path alone, opening Changes from the header would mark all of them.
+      if (
+        target.pathname === url.pathname &&
+        (!link.classList.contains("tree-deleted") || target.hash === url.hash)
+      ) {
         link.dataset.pending = "";
       }
     }

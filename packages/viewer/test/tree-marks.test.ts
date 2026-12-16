@@ -209,4 +209,87 @@ describe("tree marks", () => {
       '<li><a href="/doc/c.md" title="c.md"><span class="tree-name">c.md</span></a></li>',
     );
   });
+
+  // The review lists and counts the documents the branch deleted, and a tree drawn from the files on
+  // disk alone had no row for them: a reviewer working down the tree never met a deletion, and the
+  // changed-files switch opened a folder that seemed to hold nothing changed.
+  it("keep a row for each document the branch deleted, where it was", () => {
+    const marks: server.TreeMarks = {
+      findings: { "docs/a.md": { errors: 1, warnings: 0 } },
+      changes: {
+        files: new Map([
+          ["docs/b.md", { status: "D", review: "unreviewed" }],
+          ["gone/only.md", { status: "D", review: "reviewed" }],
+          [
+            "docs/new.md",
+            { status: "R", oldPath: "docs/old.md", review: null },
+          ],
+        ]),
+        changed: 3,
+        review: { left: 1, total: 3 },
+      },
+      current: ["findings", "changes"],
+    };
+    const html = toHtml(
+      renderTree(["docs/a.md", "docs/c.md", "docs/new.md"], "docs/a.md", marks),
+    );
+
+    // Among the files on disk in code-point order, struck through by the stylesheet, leading to its
+    // card on the Changes page of the whole branch, with its path apart for the page script.
+    const deleted =
+      '<li data-changed="" data-unreviewed=""><a class="tree-deleted" href="/changes?compare=branch#change.docs%2Fb.md" title="docs/b.md" data-path="docs/b.md"><span class="tree-name">b.md</span><span class="tree-change tree-change-D" title="Deleted in this branch">D</span><span class="tree-review-dot tree-review-unreviewed" role="img" aria-label="Not reviewed yet" title="Not reviewed yet"></span></a></li>';
+    expect(html).toContain(deleted);
+    const order = ["/doc/docs/a.md", "docs%2Fb.md", "/doc/docs/c.md"].map(
+      (href) => html.indexOf(href),
+    );
+    expect(order.every((at) => at >= 0)).toBe(true);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+
+    // A folder the branch emptied is drawn, after the folders on disk, with its flags; a deleted
+    // document has no findings to count, so the findings switch hides it.
+    expect(html).toContain(
+      '<li data-changed=""><details data-folder="gone"><summary title="gone"><span class="tree-name">gone</span></summary><ul class="tree"><li data-changed=""><a class="tree-deleted" href="/changes?compare=branch#change.gone%2Fonly.md" title="gone/only.md" data-path="gone/only.md"><span class="tree-name">only.md</span><span class="tree-change tree-change-D" title="Deleted in this branch">D</span></a></li></ul></details></li>',
+    );
+    expect(html.indexOf('data-folder="docs"')).toBeLessThan(
+      html.indexOf('data-folder="gone"'),
+    );
+    expect(html).not.toMatch(/data-findings=""[^>]*><a class="tree-deleted"/);
+
+    // A renamed document is one change, shown at the path it has now; the path it had is named only
+    // by its letter's tooltip.
+    expect(html).not.toContain('title="docs/old.md"');
+    expect(html).toContain('title="Renamed in this branch, from docs/old.md"');
+    expect(html.match(/class="tree-deleted"/g)).toHaveLength(2);
+  });
+
+  it("draw no deleted row for a path that is a document again", () => {
+    const marks: server.TreeMarks = {
+      findings: undefined,
+      changes: {
+        files: new Map([["a.md", { status: "D", review: null }]]),
+        changed: 1,
+        review: null,
+      },
+      current: ["changes"],
+    };
+    const html = toHtml(renderTree(["a.md"], undefined, marks));
+    expect(html).not.toContain("tree-deleted");
+    expect(html.match(/<li/g)).toHaveLength(1);
+  });
+
+  // The page script cannot add a row the server did not draw, so it reloads when the deletions the
+  // review lists are not the rows the tree shows - in either direction, and whatever the order.
+  it("tell the page script when the tree's deleted rows are not the review's deletions", () => {
+    const review = [
+      { path: "a.md", status: "D" as const },
+      { path: "b.md", status: "M" as const },
+      { path: "c.md", status: "D" as const },
+    ];
+    expect(client.showsDeletions(["c.md", "a.md"], review)).toBe(true);
+    expect(client.showsDeletions(["a.md"], review)).toBe(false);
+    expect(client.showsDeletions(["a.md", "c.md", "b.md"], review)).toBe(false);
+    expect(client.showsDeletions(["a.md", "d.md"], review)).toBe(false);
+    expect(client.showsDeletions([], [])).toBe(true);
+    expect(client.showsDeletions(["a.md"], [])).toBe(false);
+  });
 });

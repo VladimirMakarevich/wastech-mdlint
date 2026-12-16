@@ -370,3 +370,14 @@ export function documentViewHref(
 export function changesHref(mode: CompareMode, baseline: Baseline): string {
   return `/changes?${new URLSearchParams({ compare: mode, since: baseline }).toString()}`;
 }
+
+/**
+ * Where the tree's row for a document the branch deleted leads: its card on the Changes page, since
+ * a deleted document has no page of its own. The comparison is named as the whole branch's, because
+ * the tree's letters always show the whole branch and a deletion already committed has a card in no
+ * other comparison - left to the reader's last choice, Uncommitted would open on a page without it. The baseline is left to that choice, as every other link from the tree leaves the document's
+ * choices; an address that names a choice does not change the remembered one.
+ */
+export function deletedDocumentHref(relPath: string): string {
+  return `/changes?${new URLSearchParams({ compare: "branch" }).toString()}#${changeCardId(relPath)}`;
+}

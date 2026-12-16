@@ -6,6 +6,10 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- The viewer's document tree keeps a row for every document the branch deleted, at the path it had and in its folder even when the branch emptied it: its name struck through beside a **D**, leading to its card on the Changes page, with the review dot while it is left to review. Before, the tree showed only the documents on disk, so it listed fewer changes than the review counted, and a reviewer working down the tree never met a deletion. The rows show under **Only changed files** and **Only files left to review**, and **Only files with findings** hides them, as a deleted document has none. A renamed document still shows once, at its new path. An open page reloads when the branch's deletions change without the files on disk changing, as after a commit or a fetch moves the comparison, since the rows themselves are drawn by the server.
+
 ## [0.7.0]
 
 ### Added
