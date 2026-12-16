@@ -6,9 +6,19 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.7.0]
+
 ### Added
 
 - The viewer's Changes page has a **Mark all reviewed** button beside **Reset review**: one click, after a confirmation, marks every changed document the page lists reviewed, each at the version the page shows and its sections with it, so a branch that touches many files - a rename sweep, a generated-docs refresh, a formatting pass - no longer takes a click per card. A document already reviewed as it is keeps its marks as they were. If any listed document changed since the page was drawn, nothing is marked and the page asks for a reload, as a single mark does. It is one write and one update to every open page, sent as `POST /api/review/mark-all` with the same body as a reset, and the button is greyed out once nothing is left to review.
+
+### Changed
+
+- A review mark saved on one page or tab now shows on every other open Changes page and changed document's page without a reload: their **Viewed** boxes, the cards' statuses and the review count follow it, for each document still at the version that page shows. Before, only the header's count and the tree's dots followed a mark made elsewhere.
+
+### Fixed
+
+- **Reset review** works on a branch that changed thousands of documents. The request lists every document the page shows, and one naming more than about 2,000 was refused as too large; a request listing the page's documents - a reset or **Mark all reviewed** - may now carry up to 4 MiB, while a single mark keeps its smaller limit.
 
 ## [0.6.2]
 
@@ -245,7 +255,8 @@ First public release. Published manually and carries no provenance attestation; 
 - Windows, macOS, and Linux are all supported: paths in public output are normalized to repository-relative POSIX form, ordering uses a code-point comparator rather than locale collation, and every product file is written through an atomic temp-and-rename path so a failed write cannot truncate an existing file.
 - All analysis is local. No external HTTP link checking, no link cache, no remote schema resolution, and no install-time file writes.
 
-[unreleased]: https://github.com/VladimirMakarevich/wastech-mdlint/compare/v0.6.2...HEAD
+[unreleased]: https://github.com/VladimirMakarevich/wastech-mdlint/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/VladimirMakarevich/wastech-mdlint/compare/v0.6.2...v0.7.0
 [0.6.2]: https://github.com/VladimirMakarevich/wastech-mdlint/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/VladimirMakarevich/wastech-mdlint/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/VladimirMakarevich/wastech-mdlint/compare/v0.5.0...v0.6.0
