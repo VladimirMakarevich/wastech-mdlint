@@ -229,6 +229,36 @@ describe.skipIf(!hasGit)("the Changes section (requires git on PATH)", () => {
     );
   });
 
+  // The review lists and counts the document the branch deleted, so the tree keeps a row for it - on
+  // every page, not only a document's - leading to its card on the Changes page. The card is found by
+  // the anchor `/api/changes` gives it and the page itself carries, not by building the id again
+  // here, so the row cannot lead to an id no card has.
+  it("keeps a row in the tree for a deleted document, leading to its card", async () => {
+    const data = JSON.parse((await get(port, "/api/changes")).body) as {
+      documents: { path: string; status: string; anchor: string }[];
+    };
+    const deleted = data.documents.find(
+      (entry) => entry.path === "docs/old.md",
+    );
+    expect(deleted).toMatchObject({ status: "D" });
+
+    const { body } = await get(port, "/dashboard");
+    const row =
+      /<a class="tree-deleted" href="([^"]*)" title="docs\/old.md" data-path="docs\/old.md"><span class="tree-name">old.md<\/span><span class="tree-change tree-change-D"/.exec(
+        body,
+      );
+    expect(row).not.toBeNull();
+    const target = new URL(row![1]!, "http://viewer.test");
+    expect(target.pathname).toBe("/changes");
+    expect(target.searchParams.get("compare")).toBe("branch");
+    expect(target.hash).toBe(`#${deleted!.anchor}`);
+
+    const page = await get(port, `${target.pathname}${target.search}`);
+    expect(page.body).toContain(
+      `<section class="change-card" id="${deleted!.anchor}"`,
+    );
+  });
+
   // An empty-state line placed right after its own switch split the switch group: with the findings
   // switch on and nothing to show, "No file has findings." pushed the changed-files switch down.
   it("keeps every tree switch above every empty-state line", async () => {
@@ -492,13 +522,22 @@ describe.skipIf(!hasGit)("the Changes section (requires git on PATH)", () => {
     );
     // Opened from the whole branch, every link the page draws to itself or the Changes page names
     // the branch - read from the links themselves, the Blame switch's too - so none of them picks
-    // up a comparison another tab has made the remembered one since.
+    // up a comparison another tab has made the remembered one since. The tree is not the page's
+    // own: its links leave the choices to the reader's last ones, and the row of a document the
+    // branch deleted names only the comparison its card is in.
     const plain = (await get(port, "/doc/docs/new.md")).body;
     expect(plain).toContain(
       '<a class="changes-banner-link" href="/changes?compare=branch&#x26;since=base#change.docs%2Fnew.md">Changes page</a>',
     );
+    const withoutTree = plain.replace(
+      /<nav class="sidebar"[\s\S]*?<\/nav>/,
+      "",
+    );
+    expect(withoutTree).not.toBe(plain);
     const ownLinks = [
-      ...plain.matchAll(/ href="(\/(?:doc\/docs\/new\.md|changes)\?[^"]*)"/g),
+      ...withoutTree.matchAll(
+        / href="(\/(?:doc\/docs\/new\.md|changes)\?[^"]*)"/g,
+      ),
     ].map((match) => match[1]!.replaceAll("&#x26;", "&"));
     expect(ownLinks.length).toBeGreaterThan(5);
     for (const link of ownLinks) {

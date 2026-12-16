@@ -1,10 +1,11 @@
-import { onServerEvent } from "./live-reload.js";
+import { onServerEvent, reloadKeepingScroll } from "./live-reload.js";
 import {
   changeLetter,
   changesCount,
   drawnByServer,
   markElement,
   reviewDot,
+  showsDeletions,
   type ChangeLetter,
   type ReviewStatus,
 } from "./tree-marks.js";
@@ -15,7 +16,8 @@ import {
 // switch shows only those. The server draws them into every page from the review it keeps, without
 // asking git again, so no page but a document's own waits for git before it is drawn; they are asked
 // for here when an event says they moved, and as the page opens when the server had none to draw or
-// no watcher to say when they move.
+// no watcher to say when they move. A document the branch deleted has a row of its own, which the
+// server draws: when the review's deletions are no longer the rows the tree shows, the page reloads.
 
 type ChangedDocument = {
   path: string;
@@ -38,6 +40,16 @@ type Changes =
 // Remembered for this address, like the findings switch.
 const FILTER_KEY = "wastech-mdlint-viewer:tree-changed-only";
 const UNREVIEWED_KEY = "wastech-mdlint-viewer:tree-unreviewed-only";
+// Set, for this tab, by a page that reloads to show the review's deletions, and read once by the page
+// that replaces it.
+const DELETIONS_RELOAD_KEY = "wastech-mdlint-viewer:tree-deletions-reload";
+
+// Whether this page is one a reload for the deletions brought and drew without a review, until its
+// first answer is in. Such a page does not reload for them again: its server had no review to draw
+// from - dropped by an edit and still being computed - and while files keep changing it may have none
+// on the next reload either, so the tab would reload without end. The deletions then show with the
+// next event or page.
+let reloadedForDeletions = false;
 
 export function initChanges(): void {
   // Drawn by the server only in a git work tree; without it there is nothing to review.
@@ -48,6 +60,8 @@ export function initChanges(): void {
     return;
   }
   initFilter();
+  reloadedForDeletions =
+    takeFromSession(DELETIONS_RELOAD_KEY) && !drawnByServer("changes");
   const refresh = () => {
     void load(section);
   };
@@ -76,9 +90,33 @@ async function load(section: HTMLAnchorElement): Promise<void> {
       ? new Map(data.documents.map((entry) => [entry.path, entry]))
       : new Map<string, ChangedDocument>();
   markSection(section, data);
-  markTree(changed);
+  const deletedRows = markTree(changed);
   filterReady = true;
   applyFilter();
+  // Only a review that could be made says which documents are deleted; without one the rows stay as
+  // the server drew them, unmarked like every other row.
+  if (data.status === "ready") {
+    followDeletions(deletedRows, data.documents);
+  }
+}
+
+function followDeletions(
+  deletedRows: readonly string[],
+  documents: readonly ChangedDocument[],
+): void {
+  const reloaded = reloadedForDeletions;
+  reloadedForDeletions = false;
+  if (showsDeletions(deletedRows, documents) || reloaded) {
+    return;
+  }
+  try {
+    sessionStorage.setItem(DELETIONS_RELOAD_KEY, "1");
+  } catch {
+    // Without storage the next page could not tell why it was loaded, and might reload in turn; the
+    // deletions show with the next page instead.
+    return;
+  }
+  reloadKeepingScroll();
 }
 
 function markSection(section: HTMLAnchorElement, data: Changes): void {
@@ -96,7 +134,8 @@ function markSection(section: HTMLAnchorElement, data: Changes): void {
   }
 }
 
-function markTree(changed: Map<string, ChangedDocument>): void {
+// Redraws every row's marks, and answers which deleted documents the tree has a row for.
+function markTree(changed: Map<string, ChangedDocument>): string[] {
   for (const mark of document.querySelectorAll(
     ".tree-change, .tree-review-dot",
   )) {
@@ -119,6 +158,22 @@ function markTree(changed: Map<string, ChangedDocument>): void {
       markFile(link, entry);
     }
   }
+  // A deleted document's row links to its card on the Changes page, so it names its path apart.
+  const deletedRows: string[] = [];
+  for (const link of document.querySelectorAll<HTMLAnchorElement>(
+    ".sidebar a.tree-deleted",
+  )) {
+    const relPath = link.dataset.path;
+    if (relPath === undefined) {
+      continue;
+    }
+    deletedRows.push(relPath);
+    const entry = changed.get(relPath);
+    if (entry !== undefined) {
+      markFile(link, entry);
+    }
+  }
+  return deletedRows;
 }
 
 // The letter and the dot on one file's row, and the flags its row and every folder above it carry
@@ -233,6 +288,17 @@ function syncFilterFolders(
       details.open = false;
       delete details.dataset.openedByChangesFilter;
     }
+  }
+}
+
+// Whether this tab's storage held the key, which it no longer does.
+function takeFromSession(key: string): boolean {
+  try {
+    const held = sessionStorage.getItem(key) !== null;
+    sessionStorage.removeItem(key);
+    return held;
+  } catch {
+    return false;
   }
 }
 

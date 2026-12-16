@@ -253,6 +253,42 @@ describe.skipIf(!hasGit)("review marks (requires git on PATH)", () => {
     expect(await readdir(dir)).toEqual([]);
   });
 
+  // A deleted document has no page, so the tree's row for it is the one place outside the Changes
+  // page where a reviewer sees it is left to review. Its dot follows its mark like any other row's,
+  // which is what a review worked down the tree depends on.
+  it("puts the review dot on a deleted document's row in the tree, and takes it off once marked", async () => {
+    const target = await open(await stateDir());
+    const gone = (await changes(target)).documents.find(
+      (entry) => entry.path === "docs/gone.md",
+    );
+    expect(gone).toMatchObject({
+      status: "D",
+      review: { status: "unreviewed" },
+    });
+    const rowOf = async () =>
+      /<li[^>]*><a class="tree-deleted"[^>]*data-path="docs\/gone.md">[\s\S]*?<\/li>/.exec(
+        (await send(target.port, "/dashboard")).body,
+      )?.[0] ?? "";
+
+    const before = await rowOf();
+    expect(before).toMatch(/^<li data-changed="" data-unreviewed="">/);
+    expect(before).toContain(
+      '<span class="tree-review-dot tree-review-unreviewed" role="img" aria-label="Not reviewed yet" title="Not reviewed yet"></span>',
+    );
+
+    const answer = await post(target, "mark", {
+      path: "docs/gone.md",
+      hash: gone!.review!.hash,
+      reviewed: true,
+      compare: "branch",
+    });
+    expect(answer.status).toBe(200);
+    const after = await rowOf();
+    expect(after).toMatch(/^<li data-changed="">/);
+    expect(after).toContain("tree-change-D");
+    expect(after).not.toContain("tree-review-dot");
+  });
+
   it("counts every changed document left before anything is marked", async () => {
     const target = await open(await stateDir());
     const payload = await changes(target);

@@ -106,6 +106,25 @@ export function changesCount(
   };
 }
 
+/**
+ * Whether the tree's rows for deleted documents are exactly the deletions the review lists. The
+ * server draws those rows, folders and all, so when the two differ only a new page can show the
+ * review's: the marks can be redrawn here, but a row cannot be added in its place.
+ */
+export function showsDeletions(
+  drawn: readonly string[],
+  changed: readonly { path: string; status: ChangeLetter }[],
+): boolean {
+  const shown = new Set(drawn);
+  const deleted = new Set(
+    changed.flatMap((entry) => (entry.status === "D" ? [entry.path] : [])),
+  );
+  return (
+    shown.size === deleted.size &&
+    [...shown].every((relPath) => deleted.has(relPath))
+  );
+}
+
 export function markElement(spec: MarkSpec): HTMLSpanElement {
   const element = document.createElement("span");
   element.className = spec.className;
