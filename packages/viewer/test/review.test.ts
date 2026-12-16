@@ -32,9 +32,29 @@ function send(
     method?: string;
     headers?: Record<string, string>;
     body?: string;
+    // Settle once the whole body has been written, not as soon as the answer arrives. The viewer
+    // refuses a body past its cap from its content-length alone, answers before reading any of it,
+    // then drains the rest so the connection stays usable. Resolving on the answer lets the test end,
+    // and its teardown reset the connection, while megabytes of body are still being written. On
+    // macOS, whose small socket buffers keep that write going longest, the write is what meets the
+    // reset, and Node 24 before 24.20 then still emits the request's `finish`: that hands the socket
+    // back to the agent and takes the request's error listener off it, so the write error is thrown
+    // with no listener and fails the whole run, charged to whichever test ran next. Newer Node gives
+    // the error to the request, where a promise already settled drops it silently. Waiting for the
+    // body leaves no write in flight at teardown, and any error before the body is written, a reset
+    // after the answer included, fails the request: the server would have cut the connection
+    // instead of draining a body it refused.
+    untilWritten?: boolean;
   } = {},
 ): Promise<Response> {
   return new Promise((resolve, reject) => {
+    let answer: Response | undefined;
+    let written = options.untilWritten !== true;
+    const settle = (): void => {
+      if (answer !== undefined && written) {
+        resolve(answer);
+      }
+    };
     const outgoing = request(
       {
         host: "127.0.0.1",
@@ -47,12 +67,26 @@ function send(
         let body = "";
         incoming.setEncoding("utf8");
         incoming.on("data", (chunk: string) => (body += chunk));
-        incoming.on("end", () =>
-          resolve({ status: incoming.statusCode ?? 0, body }),
-        );
+        incoming.on("end", () => {
+          answer = { status: incoming.statusCode ?? 0, body };
+          settle();
+        });
       },
     );
     outgoing.on("error", reject);
+    if (options.untilWritten === true) {
+      outgoing.on("finish", () => {
+        // Node 24 before 24.20 emits `finish` for a body whose write failed too, so the socket's own
+        // error is what tells a body written in full from one cut off.
+        const failed = outgoing.socket?.errored;
+        if (failed) {
+          reject(failed);
+          return;
+        }
+        written = true;
+        settle();
+      });
+    }
     outgoing.end(options.body);
   });
 }
@@ -90,6 +124,7 @@ function post(
   route: "mark" | "mark-all" | "reset" | "section",
   body: unknown,
   headers: Record<string, string> = {},
+  { untilWritten = false }: { untilWritten?: boolean } = {},
 ): Promise<Response> {
   return send(target.port, `/api/review/${route}`, {
     method: "POST",
@@ -100,6 +135,7 @@ function post(
       ...headers,
     },
     body: JSON.stringify(body),
+    untilWritten,
   });
 }
 
@@ -763,7 +799,9 @@ describe.skipIf(!hasGit)("review marks (requires git on PATH)", () => {
   // A list names every document with a 64-character hash, so a branch of a few thousand changed
   // documents - the case marking them all at once is for - is larger than the cap a single mark
   // gets. Such a list must reach the review, which here refuses it for naming documents it does not
-  // hold, while a single mark that large and a list past its own cap are still refused unread.
+  // hold, while a single mark that large and a list past its own cap are still refused unread. Those
+  // two refusals arrive before their bodies are written, so each request waits for its body as well,
+  // and the test cannot end with one still being sent.
   it("reads a list of thousands of documents, and still refuses a body past its cap", async () => {
     const dir = await stateDir();
     const target = await open(dir);
@@ -780,17 +818,31 @@ describe.skipIf(!hasGit)("review marks (requires git on PATH)", () => {
         status: "conflict",
       });
     }
-    const tooLarge = await post(target, "mark", {
-      path: "x".repeat(300 * 1024),
-      hash: contentHash(GUIDE),
-      reviewed: true,
-      compare: "branch",
-    });
+    const tooLarge = await post(
+      target,
+      "mark",
+      {
+        path: "x".repeat(300 * 1024),
+        hash: contentHash(GUIDE),
+        reviewed: true,
+        compare: "branch",
+      },
+      {},
+      { untilWritten: true },
+    );
     expect(tooLarge.status).toBe(413);
-    const pastListCap = await post(target, "mark-all", {
-      compare: "branch",
-      documents: [{ path: "x".repeat(5 * 1024 * 1024), hash: contentHash("") }],
-    });
+    const pastListCap = await post(
+      target,
+      "mark-all",
+      {
+        compare: "branch",
+        documents: [
+          { path: "x".repeat(5 * 1024 * 1024), hash: contentHash("") },
+        ],
+      },
+      {},
+      { untilWritten: true },
+    );
     expect(pastListCap.status).toBe(413);
     expect(await readdir(dir)).toEqual([]);
   });
