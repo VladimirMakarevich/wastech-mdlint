@@ -6,6 +6,8 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.7.1]
+
 ### Added
 
 - The viewer's document tree keeps a row for every document the branch deleted, at the path it had and in its folder even when the branch emptied it: its name struck through beside a **D**, leading to its card on the Changes page, with the review dot while it is left to review. Before, the tree showed only the documents on disk, so it listed fewer changes than the review counted, and a reviewer working down the tree never met a deletion. The rows show under **Only changed files** and **Only files left to review**, and **Only files with findings** hides them, as a deleted document has none. A renamed document still shows once, at its new path. An open page reloads when the branch's deletions change without the files on disk changing, as after a commit or a fetch moves the comparison, since the rows themselves are drawn by the server.
@@ -259,7 +261,8 @@ First public release. Published manually and carries no provenance attestation; 
 - Windows, macOS, and Linux are all supported: paths in public output are normalized to repository-relative POSIX form, ordering uses a code-point comparator rather than locale collation, and every product file is written through an atomic temp-and-rename path so a failed write cannot truncate an existing file.
 - All analysis is local. No external HTTP link checking, no link cache, no remote schema resolution, and no install-time file writes.
 
-[unreleased]: https://github.com/VladimirMakarevich/wastech-mdlint/compare/v0.7.0...HEAD
+[unreleased]: https://github.com/VladimirMakarevich/wastech-mdlint/compare/v0.7.1...HEAD
+[0.7.1]: https://github.com/VladimirMakarevich/wastech-mdlint/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/VladimirMakarevich/wastech-mdlint/compare/v0.6.2...v0.7.0
 [0.6.2]: https://github.com/VladimirMakarevich/wastech-mdlint/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/VladimirMakarevich/wastech-mdlint/compare/v0.6.0...v0.6.1
