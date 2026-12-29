@@ -203,33 +203,60 @@ describe("afterSave", () => {
 
 describe("planDrafts", () => {
   it("restores a draft made to the file on disk", () => {
-    expect(planDrafts(textDraft, undefined, OLD)).toEqual({
+    expect(planDrafts(textDraft, [], OLD)).toEqual({
       restore: textDraft,
-      setAside: undefined,
+      setAside: [],
     });
   });
 
   // The defect this guards: a draft made to a file that changed on disk meanwhile was skipped
   // without a word, and the reader's change vanished at the next reload.
   it("sets aside a draft made to a version of the file no longer on disk", () => {
-    expect(planDrafts(textDraft, undefined, NEW)).toEqual({
+    expect(planDrafts(textDraft, [], NEW)).toEqual({
       restore: undefined,
-      setAside: textDraft,
+      setAside: [textDraft],
     });
   });
 
   it("keeps a set-aside draft while the reader works on a new change", () => {
     const current = { ...formDraft, base: NEW.hash };
-    expect(planDrafts(current, textDraft, NEW)).toEqual({
+    expect(planDrafts(current, [textDraft], NEW)).toEqual({
       restore: current,
-      setAside: textDraft,
+      setAside: [textDraft],
     });
   });
 
   it("restores a set-aside draft once the file is back at its version", () => {
-    expect(planDrafts(undefined, textDraft, OLD)).toEqual({
+    expect(planDrafts(undefined, [textDraft], OLD)).toEqual({
       restore: textDraft,
-      setAside: undefined,
+      setAside: [],
+    });
+  });
+
+  // The defect this guards: a change set aside, then a new change made to the file as it became,
+  // and then the file changing again under that one too. The first change was replaced by the
+  // second without the reader ever choosing to discard it.
+  it("keeps every set-aside draft when the change made after them goes stale too", () => {
+    const NEWER = {
+      text: '{ "rules": [], "include": ["guide/**"] }',
+      hash: "newer",
+    };
+    const current = { ...formDraft, base: NEW.hash };
+    expect(planDrafts(current, [textDraft], NEWER)).toEqual({
+      restore: undefined,
+      setAside: [current, textDraft],
+    });
+  });
+
+  it("restores the newest draft set aside for the file's version, and keeps offering the rest", () => {
+    const later = {
+      ...textDraft,
+      text: '{ "rules": [], "exclude": ["tmp/**"] }',
+    };
+    const other = { ...formDraft, base: NEW.hash };
+    expect(planDrafts(undefined, [other, later, textDraft], OLD)).toEqual({
+      restore: later,
+      setAside: [other, textDraft],
     });
   });
 
@@ -237,9 +264,9 @@ describe("planDrafts", () => {
   // save's answer: the file then on disk is the draft's own save, not someone else's change.
   it("takes a file its own save wrote as saved, not as changed under it", () => {
     const saving = { ...textDraft, saving: { text: NEW.text, edited: false } };
-    expect(planDrafts(saving, undefined, NEW)).toEqual({
+    expect(planDrafts(saving, [], NEW)).toEqual({
       restore: undefined,
-      setAside: undefined,
+      setAside: [],
     });
   });
 
@@ -249,7 +276,7 @@ describe("planDrafts", () => {
       text: '{ "rules": [], "include": ["guide/**"] }',
       saving: { text: NEW.text, edited: true },
     };
-    expect(planDrafts(saving, undefined, NEW).restore).toMatchObject({
+    expect(planDrafts(saving, [], NEW).restore).toMatchObject({
       base: NEW.hash,
       text: saving.text,
       textEdited: true,
@@ -258,7 +285,7 @@ describe("planDrafts", () => {
 
   it("restores a draft whose save never wrote the file, without its save", () => {
     const saving = { ...textDraft, saving: { text: NEW.text, edited: false } };
-    expect(planDrafts(saving, undefined, OLD).restore).toEqual({
+    expect(planDrafts(saving, [], OLD).restore).toEqual({
       ...textDraft,
       saving: undefined,
     });
@@ -305,20 +332,70 @@ describe("draft storage", () => {
     vi.unstubAllGlobals();
   });
 
-  it("keeps the current and the set-aside draft apart", () => {
+  // Session storage as a map the test can look into.
+  function stubStorage(): Map<string, string> {
     const storage = new Map<string, string>();
     vi.stubGlobal("sessionStorage", {
       getItem: (key: string) => storage.get(key) ?? null,
       setItem: (key: string, value: string) => storage.set(key, value),
       removeItem: (key: string) => storage.delete(key),
     });
+    return storage;
+  }
+
+  it("keeps the current and the set-aside draft apart", () => {
+    stubStorage();
     expect(storeDraft(formDraft)).toBe(true);
-    storeSetAside(textDraft);
+    storeSetAside([textDraft]);
     expect(readDraft()).toEqual(formDraft);
-    expect(readSetAside()).toEqual(textDraft);
+    expect(readSetAside()).toEqual([textDraft]);
     storeDraft(undefined);
     expect(readDraft()).toBeUndefined();
-    expect(readSetAside()).toEqual(textDraft);
+    expect(readSetAside()).toEqual([textDraft]);
+  });
+
+  it("keeps several set-aside drafts in their order, and forgets them once none is left", () => {
+    const storage = stubStorage();
+    storeSetAside([formDraft, textDraft]);
+    expect(readSetAside()).toEqual([formDraft, textDraft]);
+    storeSetAside([]);
+    expect(readSetAside()).toEqual([]);
+    expect(storage.size).toBe(0);
+  });
+
+  // A list edited by hand or left by another version can hold an entry that is no draft; the
+  // others are still the reader's work and stay offered.
+  it("skips a set-aside entry without a draft's shape, keeping the others", () => {
+    const storage = stubStorage();
+    storage.set(
+      "wastech-mdlint-viewer:config-drafts-set-aside",
+      JSON.stringify([textDraft, { base: 1 }, formDraft]),
+    );
+    expect(readSetAside()).toEqual([textDraft, formDraft]);
+    storage.set("wastech-mdlint-viewer:config-drafts-set-aside", '"draft"');
+    expect(readSetAside()).toEqual([]);
+  });
+
+  // A viewer from before kept one set-aside draft under a key of its own. Upgraded with the tab
+  // open, the page must still offer that draft, after the ones this version set aside since, and
+  // drop the old key only once the list holding it is stored.
+  it("still offers the single draft a viewer from before set aside", () => {
+    const storage = stubStorage();
+    storage.set(
+      "wastech-mdlint-viewer:config-draft-set-aside",
+      JSON.stringify(textDraft),
+    );
+    expect(readSetAside()).toEqual([textDraft]);
+    storage.set(
+      "wastech-mdlint-viewer:config-drafts-set-aside",
+      JSON.stringify([formDraft]),
+    );
+    expect(readSetAside()).toEqual([formDraft, textDraft]);
+    storeSetAside(readSetAside());
+    expect(storage.has("wastech-mdlint-viewer:config-draft-set-aside")).toBe(
+      false,
+    );
+    expect(readSetAside()).toEqual([formDraft, textDraft]);
   });
 
   // Private windows and blocked site data throw on any access; the page goes on without a draft,
@@ -333,8 +410,8 @@ describe("draft storage", () => {
       removeItem: refuse,
     });
     expect(storeDraft(formDraft)).toBe(false);
-    expect(() => storeSetAside(textDraft)).not.toThrow();
+    expect(() => storeSetAside([textDraft])).not.toThrow();
     expect(readDraft()).toBeUndefined();
-    expect(readSetAside()).toBeUndefined();
+    expect(readSetAside()).toEqual([]);
   });
 });

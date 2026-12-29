@@ -217,4 +217,57 @@ describe("writeFileAtomic", () => {
     });
     await expect(tempResidue(root)).resolves.toEqual([]);
   });
+
+  // A caller whose right to write lapsed while the temp was being written - its lock taken over -
+  // must be able to back out at the last moment: the check comes once the temp is staged, the target
+  // stays exactly as it was, and no temp is left beside it.
+  it("asks commitIf after staging the temp, and on false writes nothing", async () => {
+    const root = await fixtureDir();
+    const target = path.join(root, "out.md");
+    await writeFile(target, "old\n", "utf8");
+    let stagedWhenAsked: string[] = [];
+
+    const committed = await writeFileAtomic(target, "new\n", {
+      commitIf: async () => {
+        stagedWhenAsked = await tempResidue(root);
+        return false;
+      },
+    });
+
+    expect(committed).toBe(false);
+    expect(stagedWhenAsked).toHaveLength(1);
+    await expect(readFile(target, "utf8")).resolves.toBe("old\n");
+    await expect(tempResidue(root)).resolves.toEqual([]);
+  });
+
+  it("commits when commitIf answers true", async () => {
+    const root = await fixtureDir();
+    const target = path.join(root, "out.md");
+    await writeFile(target, "old\n", "utf8");
+
+    await expect(
+      writeFileAtomic(target, "new\n", {
+        commitIf: () => Promise.resolve(true),
+      }),
+    ).resolves.toBe(true);
+
+    await expect(readFile(target, "utf8")).resolves.toBe("new\n");
+    await expect(tempResidue(root)).resolves.toEqual([]);
+  });
+
+  it("throws what commitIf throws, writes nothing and leaves no temp behind", async () => {
+    const root = await fixtureDir();
+    const target = path.join(root, "out.md");
+    await writeFile(target, "old\n", "utf8");
+    const failure = new Error("lock unreadable");
+
+    await expect(
+      writeFileAtomic(target, "new\n", {
+        commitIf: () => Promise.reject(failure),
+      }),
+    ).rejects.toBe(failure);
+
+    await expect(readFile(target, "utf8")).resolves.toBe("old\n");
+    await expect(tempResidue(root)).resolves.toEqual([]);
+  });
 });

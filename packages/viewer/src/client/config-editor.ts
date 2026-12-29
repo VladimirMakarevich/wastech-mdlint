@@ -88,8 +88,8 @@ class ConfigEditor {
   private previewedText: string | undefined;
   // Set while a save is on its way: the text sent, and whether the reader has changed anything since.
   private saving: Draft["saving"];
-  // A draft made to an earlier version of the file, offered back above the editor.
-  private setAside: Draft | undefined;
+  // Drafts made to earlier versions of the file, newest first, offered back above the editor.
+  private setAside: Draft[] = [];
 
   private readonly notice = element("div", "config-notice");
   private readonly formView = element("div", "config-form-view");
@@ -182,7 +182,6 @@ class ConfigEditor {
     this.bar.append(this.barText, this.actions);
 
     this.notice.setAttribute("role", "region");
-    this.notice.setAttribute("aria-label", "Earlier unsaved change");
     this.renderNotice();
 
     this.root.replaceChildren(
@@ -715,7 +714,7 @@ class ConfigEditor {
     storeDraft(this.hasChanges() ? this.currentDraft() : undefined);
   }
 
-  // Restores the draft made to this version of the file, and sets aside one made to another.
+  // Restores the draft made to this version of the file, and sets aside any made to another.
   private restoreDrafts(): void {
     const plan = planDrafts(readDraft(), readSetAside(), this.file);
     storeDraft(plan.restore);
@@ -749,16 +748,65 @@ class ConfigEditor {
 
   // A draft made to an earlier version of the file is never applied or dropped without the reader:
   // the notice says the file changed under it and offers it back until they apply or discard it.
+  // Several are offered one row each, newest first, under one explanation.
   private renderNotice(): void {
-    const draft = this.setAside;
-    this.notice.hidden = draft === undefined;
-    if (draft === undefined) {
+    const drafts = this.setAside;
+    this.notice.hidden = drafts.length === 0;
+    if (drafts.length === 0) {
       this.notice.replaceChildren();
       return;
     }
+    if (drafts.length === 1) {
+      const draft = drafts[0]!;
+      const then =
+        draftText(draft) === undefined
+          ? "Apply it to see it against the current file; it can be copied from there."
+          : "Apply it to see it against the current file, or copy it as it was.";
+      this.notice.setAttribute("aria-label", "Earlier unsaved change");
+      this.notice.replaceChildren(
+        paragraph(
+          `You have an unsaved change made to an earlier version of ${this.file.path}, which has changed on disk since, so it was not restored. ${then}`,
+          "config-notice-text",
+        ),
+        this.setAsideActions(draft, "it"),
+      );
+      return;
+    }
+    this.notice.setAttribute("aria-label", "Earlier unsaved changes");
+    const rows = element("div", "config-notice-drafts");
+    rows.append(
+      ...drafts.map((draft, index) => {
+        // A group named by its label, so a screen reader entering a row's buttons hears which change
+        // they act on: every row's buttons have the same names.
+        const label = paragraph(
+          index === 0
+            ? "Change 1 (most recent)"
+            : `Change ${String(index + 1)}`,
+          "config-notice-label",
+        );
+        label.id = `config-notice-change-${String(index + 1)}`;
+        const row = element("div", "config-notice-draft");
+        row.setAttribute("role", "group");
+        row.setAttribute("aria-labelledby", label.id);
+        row.append(label, this.setAsideActions(draft, "this one"));
+        return row;
+      }),
+    );
+    this.notice.replaceChildren(
+      paragraph(
+        `You have ${String(drafts.length)} unsaved changes made to earlier versions of ${this.file.path}, which has changed on disk since, so they were not restored. The most recent is first. Apply one to see it against the current file, or copy it as it was where that is offered.`,
+        "config-notice-text",
+      ),
+      rows,
+    );
+  }
+
+  // Apply, copy and download where the draft has a whole text, and discard - which takes this one
+  // draft off the list and leaves the others offered.
+  private setAsideActions(draft: Draft, name: string): HTMLElement {
     const text = draftText(draft);
     const actions = element("div", "config-actions");
-    const apply = button("Apply it to the current file", "config-primary");
+    const apply = button(`Apply ${name} to the current file`, "config-primary");
     apply.addEventListener("click", () => {
       this.applySetAside(draft);
     });
@@ -766,24 +814,29 @@ class ConfigEditor {
     if (text !== undefined) {
       actions.append(this.copyButton(text), this.downloadButton(text));
     }
-    const discard = button("Discard it");
+    const discard = button(`Discard ${name}`);
     discard.addEventListener("click", () => {
-      storeSetAside(undefined);
-      this.setAside = undefined;
+      const position = this.setAside.indexOf(draft);
+      this.setAside = this.setAside.filter((entry) => entry !== draft);
+      storeSetAside(this.setAside);
       this.renderNotice();
+      this.focusAfterDiscard(position);
     });
     actions.append(discard);
-    const then =
-      text === undefined
-        ? "Apply it to see it against the current file; it can be copied from there."
-        : "Apply it to see it against the current file, or copy it as it was.";
-    this.notice.replaceChildren(
-      paragraph(
-        `You have an unsaved change made to an earlier version of ${this.file.path}, which has changed on disk since, so it was not restored. ${then}`,
-        "config-notice-text",
-      ),
-      actions,
-    );
+    return actions;
+  }
+
+  // Redrawing the notice removes the button that had focus, which would drop a keyboard reader at
+  // the top of the page. Focus goes to the change now in the discarded one's place - the one after
+  // it, or the one before when it was the last - on its Apply rather than its Discard, so pressing
+  // the key again never discards a second change unseen. With none left, it goes to the editor's
+  // own first control.
+  private focusAfterDiscard(position: number): void {
+    const applies = [
+      ...this.notice.querySelectorAll<HTMLButtonElement>(".config-primary"),
+    ];
+    const next = applies[Math.min(position, applies.length - 1)];
+    (next ?? this.modeButtons[this.mode]).focus();
   }
 
   // Becomes the current draft, made to apply to the file now on disk, and the page is loaded again to
@@ -805,7 +858,7 @@ class ConfigEditor {
         "The browser would not keep the change across a reload, so it cannot be applied here.";
       return;
     }
-    storeSetAside(undefined);
+    storeSetAside(this.setAside.filter((entry) => entry !== draft));
     location.reload();
   }
 

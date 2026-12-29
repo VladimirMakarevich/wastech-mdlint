@@ -12,8 +12,12 @@ import {
 } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 
-import { afterEach, describe, expect, it } from "vitest";
+import type * as Fs from "node:fs/promises";
+
+import type * as Core from "@wastech-mdlint/core";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   cloneFolder,
@@ -23,11 +27,78 @@ import {
 } from "../src/review-store.js";
 import { defaultStateDir } from "../src/state-dir.js";
 
+// Hooks a test can set to act at one exact step of a write in progress - as another viewer would
+// while this one is stalled, or as a file system that refuses a read for a moment - instead of
+// racing the store's own timing. The mocks below wrap the real functions and run a hook first only
+// when it is set, so every other test here sees the real calls, failures included.
+//   beforeWrite       before each text or index write through core's `writeFileAtomic`; the lock is
+//                     created by the store itself, not through that write, so this never sees it
+//   afterCommitCheck  after the store's `commitIf` has answered, before the index is renamed
+//   beforeRename      before each `rename` the store makes itself, which is how it takes over a
+//                     stale lock
+//   beforeRead        before each `readFile`, which is how the store reads its lock back
+const hooks = vi.hoisted(() => ({
+  beforeWrite: undefined as ((target: string) => Promise<void>) | undefined,
+  afterCommitCheck: undefined as
+    | ((target: string) => Promise<void>)
+    | undefined,
+  beforeRename: undefined as ((from: string) => Promise<void>) | undefined,
+  beforeRead: undefined as ((file: string) => Promise<void>) | undefined,
+}));
+
+vi.mock("@wastech-mdlint/core", async (importOriginal) => {
+  const actual: typeof Core = await importOriginal();
+  return {
+    ...actual,
+    writeFileAtomic: async (
+      target: string,
+      content: string,
+      options: Core.AtomicWriteOptions = {},
+    ) => {
+      await hooks.beforeWrite?.(target);
+      const { commitIf } = options;
+      return actual.writeFileAtomic(
+        target,
+        content,
+        commitIf === undefined
+          ? {}
+          : {
+              commitIf: async () => {
+                const answer = await commitIf();
+                await hooks.afterCommitCheck?.(target);
+                return answer;
+              },
+            },
+      );
+    },
+  };
+});
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual: typeof Fs = await importOriginal();
+  return {
+    ...actual,
+    readFile: async (file: string, options?: BufferEncoding) => {
+      await hooks.beforeRead?.(String(file));
+      return actual.readFile(file, options);
+    },
+    rename: async (from: string, to: string) => {
+      await hooks.beforeRename?.(String(from));
+      return actual.rename(from, to);
+    },
+  };
+});
+
 const COMMON_DIR = path.join(os.tmpdir(), "clone", ".git");
 
 const dirs: string[] = [];
 
 afterEach(async () => {
+  hooks.beforeWrite = undefined;
+  hooks.afterCommitCheck = undefined;
+  hooks.beforeRename = undefined;
+  hooks.beforeRead = undefined;
+  vi.useRealTimers();
   await Promise.all(
     dirs.splice(0).map(async (dir) => {
       // A test that took write permission away gives it back first, or the folder cannot be removed.
@@ -361,6 +432,214 @@ describe("ReviewStore", () => {
       "review.lock",
       "texts",
     ]);
+  });
+
+  // What another viewer leaves in the lock once it has taken it over: its own process id and token.
+  const OTHER_LOCK = "999\nanother-viewer-token\n";
+
+  // A viewer stalled past the stale age while writing - suspended, or its clock stepped - finds on
+  // resuming that another took the lock over. The defect this guards: it went on, renamed an index
+  // read before the other's over it, dropping the other's mark, and then deleted the other's lock,
+  // letting a third viewer in. It must give up before the index is renamed, say so, and leave the
+  // lock alone - whether the takeover came while a text was written or during the index's own write,
+  // which is the slow part the last check comes after.
+  it.each([
+    [
+      "while a text is written",
+      (file: string, index: string) => file !== index,
+    ],
+    [
+      "while the index is written",
+      (file: string, index: string) => file === index,
+    ],
+  ])(
+    "gives up a write whose lock another viewer took over %s, and leaves that viewer's lock alone",
+    async (_moment, takeOverAt) => {
+      const target = store(await stateDir());
+      await saved(target, mark("kept.md", "kept\n"));
+      const index = path.join(target.directory, "review.json");
+      const lock = path.join(target.directory, "review.lock");
+      const before = await readFile(index, "utf8");
+      hooks.beforeWrite = async (file) => {
+        if (takeOverAt(file, index)) {
+          await rm(lock);
+          await writeFile(lock, OTHER_LOCK, { flag: "wx" });
+        }
+      };
+      expect(await target.update(mark("guide.md", "text\n"))).toEqual({
+        ok: false,
+        status: "busy",
+        message: expect.stringMatching(/took over saving review marks/),
+      });
+      expect(await readFile(index, "utf8")).toBe(before);
+      expect(await readFile(lock, "utf8")).toBe(OTHER_LOCK);
+      expect(
+        (await readdir(target.directory)).filter((name) =>
+          name.endsWith(".tmp"),
+        ),
+      ).toEqual([]);
+
+      // Once that viewer lets go, the same mark goes through.
+      hooks.beforeWrite = undefined;
+      await rm(lock);
+      await saved(target, mark("guide.md", "text\n"));
+      expect(
+        await statusOf(target, { path: "guide.md", text: "text\n" }),
+      ).toEqual({ status: "reviewed" });
+    },
+  );
+
+  // A takeover in the moment between the last check and the index rename itself is not caught, but
+  // even then the lock the other viewer made is never this write's to remove.
+  it("never removes a lock another viewer made in its place", async () => {
+    const target = store(await stateDir());
+    await mkdir(target.directory, { recursive: true });
+    const lock = path.join(target.directory, "review.lock");
+    hooks.afterCommitCheck = async () => {
+      await rm(lock);
+      await writeFile(lock, OTHER_LOCK, { flag: "wx" });
+    };
+    await saved(target, mark("guide.md", "text\n"));
+    expect(await readFile(lock, "utf8")).toBe(OTHER_LOCK);
+  });
+
+  // Reading the lock back can fail for a moment without saying anything about whose it is - Windows
+  // refuses to open a file a virus scanner is checking. Taken as "not mine", that failure made a
+  // write that still held the lock give up as if another viewer had taken it over, and left the
+  // lock behind to block every viewer of the clone until it turned stale.
+  it("reads its lock again when a read fails for a moment, and saves the mark", async () => {
+    const target = store(await stateDir());
+    await mkdir(target.directory, { recursive: true });
+    const lock = path.join(target.directory, "review.lock");
+    let refused = 0;
+    hooks.beforeRead = (file) => {
+      if (file === lock && refused < 2) {
+        refused += 1;
+        return Promise.reject(
+          Object.assign(new Error("busy"), { code: "EBUSY" }),
+        );
+      }
+      return Promise.resolve();
+    };
+    await saved(target, mark("guide.md", "text\n"));
+    expect(refused).toBe(2);
+    expect(
+      await statusOf(target, { path: "guide.md", text: "text\n" }),
+    ).toEqual({ status: "reviewed" });
+    await expect(stat(lock)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  // A lock that cannot be read at all proves nothing either way: the write reports the failure it
+  // is, not another viewer's write, changes no mark, and still removes the lock, since leaving its
+  // own behind would block every mark of every viewer until it turned stale.
+  it("reports a lock it cannot read back as a failure, and still lets go of it", async () => {
+    const target = store(await stateDir());
+    await saved(target, mark("kept.md", "kept\n"));
+    const index = path.join(target.directory, "review.json");
+    const lock = path.join(target.directory, "review.lock");
+    const before = await readFile(index, "utf8");
+    hooks.beforeRead = (file) =>
+      file === lock
+        ? Promise.reject(Object.assign(new Error("busy"), { code: "EBUSY" }))
+        : Promise.resolve();
+    expect(await target.update(mark("guide.md", "text\n"))).toEqual({
+      ok: false,
+      status: "failed",
+      message:
+        "The review mark could not be saved (EBUSY); nothing was changed.",
+    });
+    hooks.beforeRead = undefined;
+    expect(await readFile(index, "utf8")).toBe(before);
+    await expect(stat(lock)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  // Two viewers can find the same stale lock at once. The defect this guards: each removed whatever
+  // lock was at the path, so the slower one removed the lock the faster had just made in place of
+  // the stale one. Here the other viewer replaces the stale lock just before this one moves it
+  // aside: this one must put the other's lock back, wait on it as on any live lock, and leave
+  // nothing of its own beside it.
+  it("removes only the stale lock it found, never one another viewer made in its place", async () => {
+    const target = store(await stateDir(), { lockWaitMs: 100 });
+    await mkdir(target.directory, { recursive: true });
+    const lock = path.join(target.directory, "review.lock");
+    await writeFile(lock, "12345\n");
+    const longAgo = new Date(Date.now() - 60_000);
+    await utimes(lock, longAgo, longAgo);
+    hooks.beforeRename = async (from) => {
+      if (from === lock) {
+        hooks.beforeRename = undefined;
+        await rm(lock);
+        await writeFile(lock, OTHER_LOCK, { flag: "wx" });
+      }
+    };
+    expect(await target.update(mark("guide.md", "text\n"))).toMatchObject({
+      ok: false,
+      status: "busy",
+    });
+    expect(await readFile(lock, "utf8")).toBe(OTHER_LOCK);
+    expect((await readdir(target.directory)).sort()).toEqual([
+      "review.lock",
+      "texts",
+    ]);
+  });
+
+  // A single file can be slow - a virus scanner holding a new file - so the lock is touched on a
+  // timer through the whole write, not only between files: here it is aged past the stale age while
+  // the index is being written, and must be fresh again before that write ends, or another viewer
+  // would take it over. The timer is faked so it fires when the test says, not when a slow machine
+  // happens to let it.
+  it("keeps its lock fresh while one slow file is written", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const target = store(await stateDir());
+    await mkdir(target.directory, { recursive: true });
+    const index = path.join(target.directory, "review.json");
+    const lock = path.join(target.directory, "review.lock");
+    let refreshed = false;
+    hooks.beforeWrite = async (file) => {
+      if (file !== index) {
+        return;
+      }
+      const longAgo = new Date(Date.now() - 60_000);
+      await utimes(lock, longAgo, longAgo);
+      vi.advanceTimersByTime(1_000);
+      // The touch is a file-system call of its own: wait for it to land.
+      for (let tries = 0; tries < 400 && !refreshed; tries += 1) {
+        refreshed = Date.now() - (await stat(lock)).mtimeMs < 10_000;
+        if (!refreshed) {
+          await delay(5);
+        }
+      }
+    };
+    await saved(target, mark("guide.md", "text\n"));
+    expect(refreshed).toBe(true);
+    await expect(stat(lock)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  // A write that never finishes - a file on a share that never answers - must not hold the clone's
+  // lock for as long as its process lives. Past a minute the timer stops touching the lock, so it
+  // turns stale and other viewers can mark again. The clock is faked to jump past that minute
+  // without the test waiting it out.
+  it("stops keeping its lock fresh once a write has run for a minute", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+    const target = store(await stateDir());
+    await mkdir(target.directory, { recursive: true });
+    const index = path.join(target.directory, "review.json");
+    const lock = path.join(target.directory, "review.lock");
+    const longAgo = new Date(Date.now() - 60_000);
+    let mtimeAfter = 0;
+    hooks.beforeWrite = async (file) => {
+      if (file !== index) {
+        return;
+      }
+      await utimes(lock, longAgo, longAgo);
+      vi.setSystemTime(Date.now() + 61_000);
+      vi.advanceTimersByTime(1_000);
+      // Time for a touch to land, had one been started.
+      await delay(50);
+      mtimeAfter = (await stat(lock)).mtimeMs;
+    };
+    await saved(target, mark("guide.md", "text\n"));
+    expect(Math.abs(mtimeAfter - longAgo.getTime())).toBeLessThan(1_000);
   });
 
   it("leaves a marks file it cannot read as it is, and refuses to write over it", async () => {

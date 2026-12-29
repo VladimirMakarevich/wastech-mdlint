@@ -4,11 +4,18 @@ import type { Edit } from "./config-types.js";
 // or removed, and losing a half-made config change to that would be a trap. It is restored only
 // onto the same version of the file it was made to, which `base`, the file's hash, identifies.
 const DRAFT_KEY = "wastech-mdlint-viewer:config-draft";
-// A draft made to a version of the file that is no longer on disk - a pull, a checkout or an
-// editor's format-on-save changed it meanwhile. It cannot be restored as it stands, and dropping it
-// would lose the reader's work without a word, so it is kept apart from the current draft, offered
-// back until the reader applies or discards it, and never overwritten by the change they make next.
-const SET_ASIDE_KEY = "wastech-mdlint-viewer:config-draft-set-aside";
+// Drafts made to a version of the file that is no longer on disk - a pull, a checkout or an editor's
+// format-on-save changed it meanwhile. One cannot be restored as it stands, and dropping it would
+// lose the reader's work without a word, so it is kept apart from the current draft, offered back
+// until the reader applies or discards it, and never overwritten by the change they make next - nor
+// by that change, once the file moves again under it too: each holds work the reader never chose to
+// drop, so they are kept as a list, newest first. The list has a key of its own because the key
+// before it held a single draft: a viewer from before reads only that one, and finding a list there
+// it would read no draft and then store its own answer over the list.
+const SET_ASIDE_KEY = "wastech-mdlint-viewer:config-drafts-set-aside";
+// Where a viewer from before kept its single set-aside draft. Read once more, so a draft it set aside
+// in this tab is still offered, and removed once the list is stored.
+const LEGACY_SET_ASIDE_KEY = "wastech-mdlint-viewer:config-draft-set-aside";
 
 export type Draft = {
   // The hash of the file's text the change was made to.
@@ -156,20 +163,21 @@ export function afterSave(draft: Draft, saved: FileVersion): Draft | undefined {
  * What to do with the stored drafts once the page has read the config file:
  *
  * - `restore`: the draft to put back into the editor, made to this version of the file.
- * - `setAside`: a draft made to another version, to offer back to the reader.
+ * - `setAside`: drafts made to other versions, newest first, to offer back to the reader.
  *
  * A draft whose save wrote the file the page now reads is not stale: the reload that save started
  * reached the page before the save's answer did, and the draft becomes whatever the reader changed
- * after saving. Any other draft for another version is set aside, replacing an older one set aside
- * before - that one the reader was already shown, and went on to make a new change instead.
+ * after saving. Any other draft for another version is set aside ahead of those set aside before,
+ * which all stay: the reader was shown them and went on to make a new change, but that is not
+ * choosing to discard them, and only applying or discarding one takes it off the list.
  */
 export function planDrafts(
   stored: Draft | undefined,
-  setAside: Draft | undefined,
+  setAside: readonly Draft[],
   file: FileVersion,
-): { restore: Draft | undefined; setAside: Draft | undefined } {
+): { restore: Draft | undefined; setAside: Draft[] } {
   let restore: Draft | undefined;
-  let aside = setAside;
+  let aside = [...setAside];
   if (stored !== undefined) {
     if (stored.base === file.hash) {
       // A save still marked was never written: the file is still the version the draft was made to.
@@ -177,14 +185,15 @@ export function planDrafts(
     } else if (stored.saving?.text === file.text) {
       restore = afterSave(stored, file);
     } else {
-      aside = stored;
+      aside = [stored, ...aside];
     }
   }
   // The file can come back to the version a set-aside draft was made to - a checkout undone - and
-  // the draft then applies as it stands.
-  if (restore === undefined && aside?.base === file.hash) {
-    restore = aside;
-    aside = undefined;
+  // the newest such draft then applies as it stands. Any others made to that version stay offered.
+  const back = aside.find((draft) => draft.base === file.hash);
+  if (restore === undefined && back !== undefined) {
+    restore = back;
+    aside = aside.filter((draft) => draft !== back);
   }
   return { restore, setAside: aside };
 }
@@ -241,22 +250,42 @@ export function readDraft(): Draft | undefined {
   return read(DRAFT_KEY);
 }
 
-export function storeSetAside(draft: Draft | undefined): void {
-  store(SET_ASIDE_KEY, draft);
+/** Keeps the set-aside drafts, newest first, or forgets them when there are none. */
+export function storeSetAside(drafts: readonly Draft[]): void {
+  if (store(SET_ASIDE_KEY, drafts.length === 0 ? undefined : drafts)) {
+    store(LEGACY_SET_ASIDE_KEY, undefined);
+  }
 }
 
-export function readSetAside(): Draft | undefined {
-  return read(SET_ASIDE_KEY);
+/**
+ * The set-aside drafts, newest first. A stored value that is not a list, and an entry without a
+ * draft's shape, are no drafts - for the same reason `parseDraft` gives - while the other entries
+ * are still offered.
+ */
+export function readSetAside(): Draft[] {
+  const value = readJson(SET_ASIDE_KEY);
+  const drafts = Array.isArray(value)
+    ? value
+        .map(parseDraft)
+        .filter((draft): draft is Draft => draft !== undefined)
+    : [];
+  // The single draft a viewer from before set aside in this tab, after the drafts this version has
+  // set aside since: it was there before this version stored any.
+  const legacy = parseDraft(readJson(LEGACY_SET_ASIDE_KEY));
+  return legacy === undefined ? drafts : [...drafts, legacy];
 }
 
 // Storage can be unavailable (private windows, blocked site data) or full. A reload then loses the
 // draft, as it would without this; nothing else depends on it.
-function store(key: string, draft: Draft | undefined): boolean {
+function store(
+  key: string,
+  value: Draft | readonly Draft[] | undefined,
+): boolean {
   try {
-    if (draft === undefined) {
+    if (value === undefined) {
       sessionStorage.removeItem(key);
     } else {
-      sessionStorage.setItem(key, JSON.stringify(draft));
+      sessionStorage.setItem(key, JSON.stringify(value));
     }
     return true;
   } catch {
@@ -265,8 +294,12 @@ function store(key: string, draft: Draft | undefined): boolean {
 }
 
 function read(key: string): Draft | undefined {
+  return parseDraft(readJson(key));
+}
+
+function readJson(key: string): unknown {
   try {
-    return parseDraft(JSON.parse(sessionStorage.getItem(key) ?? "null"));
+    return JSON.parse(sessionStorage.getItem(key) ?? "null");
   } catch {
     return undefined;
   }

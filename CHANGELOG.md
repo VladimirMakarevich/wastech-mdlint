@@ -6,6 +6,15 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `writeFileAtomic` in `@wastech-mdlint/core` takes an optional `commitIf`, asked once the temp file is written and right before the rename that commits it; when it answers `false` the temp is discarded, the target is left as it was, and the call returns `false`. It lets a caller whose right to write can lapse during a slow write - another process taking over its lock - make its last check after the slow part. Without it the call behaves as before and returns `true`.
+
+### Fixed
+
+- A review mark is no longer lost when two viewers of one clone save marks while one of them is stalled. A viewer whose write outlived the 10-second stale age - suspended, its clock stepped, or one slow file - had its lock taken over by another, then went on to save an index read before the other's, dropping the other's mark, and removed the other's lock, letting a third viewer in. Each lock now holds a token of the write that made it, checked once the index is written and right before it replaces the old one: a write whose lock was taken over saves nothing and asks the reader to try again, and removes only a lock that is still its own. A lock that cannot be read back for a moment, as when a virus scanner holds it, is read again rather than taken for another viewer's. Two viewers taking over the same stale lock no longer remove each other's new lock. The lock is kept fresh on a timer through the whole write, a single slow file included, for at most a minute, so a write that hangs no longer blocks every other viewer's marks.
+- An unsaved config change set aside because the file changed on disk is no longer replaced when the change made after it is set aside too. The config page keeps every change set aside, newest first, each in a row of its own that a screen reader names, with its own **Apply** and **Discard** - and **Copy** and **Download** where it has a whole text - until the reader applies or discards it. Discarding one keeps keyboard focus in the notice.
+
 ## [0.7.1]
 
 ### Added
