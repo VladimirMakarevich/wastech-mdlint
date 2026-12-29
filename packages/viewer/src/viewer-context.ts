@@ -6,7 +6,11 @@ import { h } from "hastscript";
 
 import type { GitRepository } from "@wastech-mdlint/core";
 
-import type { ChangeTracker } from "./changes.js";
+import {
+  type ChangeTracker,
+  COMPARE_MODES,
+  type CompareMode,
+} from "./changes.js";
 import type { Corpus } from "./corpus.js";
 import type { Diagnostics } from "./diagnostics.js";
 import type { EventHub } from "./event-hub.js";
@@ -19,7 +23,7 @@ import type { SinceReview } from "./review-state.js";
 import type { ReviewStore } from "./review-store.js";
 import type { DocumentSearch } from "./search.js";
 import { treeMarksOf } from "./tree-marks.js";
-import { viewCookieName } from "./view-memory.js";
+import { shownCompare, viewCookieName } from "./view-memory.js";
 
 // What every route of one running viewer shares: the corpus and what is known about it, the git
 // review, the switches the command line set, and the few actions that touch all of it. The server
@@ -39,6 +43,7 @@ export type PageBody = Omit<
   | "eventSequence"
   | "findingsPanel"
   | "viewCookie"
+  | "compare"
 >;
 
 // A document page's findings panel, read with the tree's counts so the two never disagree. Nothing
@@ -83,7 +88,9 @@ export type ViewerContext = {
   // (`viewCookieName`): read by the server where an address names no choice, and written by the page
   // script, which learns the name from the page.
   viewCookie: string;
-  page(params: PageBody): Promise<string>;
+  // Every page, given the request it answers: its comparison is the one the request's address names,
+  // else the reader's last choice, and the switch above its tree leads to this same address.
+  page(params: PageBody, request: IncomingMessage): Promise<string>;
   sendNotFound(
     request: IncomingMessage,
     response: ServerResponse,
@@ -95,6 +102,63 @@ export type ViewerContext = {
   relint(): void;
 };
 
+// The comparison a page shows and the switch's addresses to the others, or nothing outside a git work
+// tree. Noted with the tracker, which keeps the comparison the reader's pages show ready after every
+// save and every move of git, so the next page draws its tree from it without waiting.
+function comparisonOf(
+  changes: ChangeTracker | undefined,
+  request: IncomingMessage,
+  viewCookie: string,
+  viewChoices: string | undefined,
+): PageParams["compare"] {
+  if (changes === undefined) {
+    return undefined;
+  }
+  const address = addressOf(request);
+  const shown = shownCompare(request, address.params, viewCookie);
+  changes.show(shown);
+  return { shown, hrefs: compareHrefs(address, viewChoices) };
+}
+
+// A request's address: its path and its query, split as the router splits them.
+function addressOf(request: IncomingMessage): {
+  path: string;
+  params: URLSearchParams;
+} {
+  const [target = "", query = ""] = (request.url ?? "")
+    .split("#", 1)[0]!
+    .split("?", 2);
+  return { path: target, params: new URLSearchParams(query) };
+}
+
+/**
+ * This page's address on each comparison, for the switch above its tree: its own address with the
+ * comparison in place of the one it names, so a filtered dashboard, a focused graph or a search
+ * stays what it is. A page whose own switches act on what it shows - the Changes page, a changed
+ * document's - also names the choices it shows them with, so the switch changes the comparison and
+ * nothing else, whatever another tab has made the remembered ones since. `worktree=0`, the older way
+ * of naming commits only, is dropped, as it would otherwise outrank the choice.
+ */
+function compareHrefs(
+  address: { path: string; params: URLSearchParams },
+  viewChoices: string | undefined,
+): Record<CompareMode, string> {
+  const shown = new URLSearchParams(address.params);
+  shown.delete("worktree");
+  for (const [key, value] of new URLSearchParams(viewChoices ?? "")) {
+    if (!shown.has(key)) {
+      shown.set(key, value);
+    }
+  }
+  const hrefs = {} as Record<CompareMode, string>;
+  for (const mode of COMPARE_MODES) {
+    const query = new URLSearchParams(shown);
+    query.set("compare", mode);
+    hrefs[mode] = `${address.path}?${query.toString()}`;
+  }
+  return hrefs;
+}
+
 export function viewerContext(
   state: Omit<
     ViewerContext,
@@ -103,15 +167,28 @@ export function viewerContext(
 ): ViewerContext {
   const siteName = path.basename(state.corpus.rootDir) || "repository";
   const viewCookie = viewCookieName(state.corpus.rootDir);
-  const page = async (params: PageBody): Promise<string> => {
+  const page = async (
+    params: PageBody,
+    request: IncomingMessage,
+  ): Promise<string> => {
     // Read before the marks, so an event sent while they are read is one the page is sent again
     // rather than one it claims to include. The panel is read in the same turn as the tree's counts,
     // which `treeMarksOf` takes before it waits for anything, so no lint can land between the two.
     const eventSequence = state.events.sequence;
     const findingsPanel = findingsPanelOf(state, params.documentPath);
+    const compare = comparisonOf(
+      state.changes,
+      request,
+      viewCookie,
+      params.viewChoices,
+    );
     const marks = await treeMarksOf({
       diagnostics: state.diagnostics,
-      review: state.changes?.cached("branch"),
+      review:
+        compare === undefined
+          ? undefined
+          : state.changes?.cached(compare.shown),
+      branch: state.changes?.cached("branch"),
       reviewStore: state.reviewStore,
       watch: state.watch,
     });
@@ -125,6 +202,7 @@ export function viewerContext(
       eventSequence,
       findingsPanel,
       viewCookie,
+      ...(compare === undefined ? {} : { compare }),
     });
   };
   return {
@@ -135,10 +213,13 @@ export function viewerContext(
       sendHtml(
         response,
         404,
-        await page({
-          title: "Not found",
-          article: [h("h1", "Not found"), h("p", message)],
-        }),
+        await page(
+          {
+            title: "Not found",
+            article: [h("h1", "Not found"), h("p", message)],
+          },
+          request,
+        ),
         request.method === "HEAD",
       );
     },

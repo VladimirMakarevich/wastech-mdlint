@@ -14,6 +14,7 @@ import {
 } from "../src/client/view-memory-model.js";
 import {
   rememberedView,
+  shownCompare,
   viewCookieName,
   withRememberedView,
 } from "../src/view-memory.js";
@@ -43,12 +44,17 @@ describe("the remembered switch choices", () => {
       "diff",
       "source",
     ]);
-    expect(choiceOfSwitch(["changes-compare"], href)).toEqual([
+    // The comparison's switch above the tree, on a document's page and on any other: a dashboard's
+    // address names its filters too, which are no choice to carry.
+    expect(choiceOfSwitch(["tree-compare"], href)).toEqual([
       "compare",
       "uncommitted",
     ]);
     expect(
-      choiceOfSwitch(["changes-mode"], "/changes?compare=commits&since=base"),
+      choiceOfSwitch(
+        ["tree-compare"],
+        "/dashboard?folder=docs&compare=commits",
+      ),
     ).toEqual(["compare", "commits"]);
     expect(choiceOfSwitch(["changes-since"], href)).toEqual(["since", "base"]);
     // The header's sections, and a value nothing reads, are no choice.
@@ -115,6 +121,31 @@ describe("the remembered switch choices", () => {
       withRememberedView(request, params("worktree=0"), name).get("compare"),
     ).toBeNull();
   });
+
+  // Every page - not only the Changes page and a document's - shows one comparison, read the same
+  // way, so its tree, its count and its content never describe two.
+  it("gives every page one comparison: the address's, else the last choice, else the branch", () => {
+    const name = viewCookieName("/repo");
+    const remembered = {
+      headers: {
+        cookie: `${name}=${encodeURIComponent("compare=uncommitted&diff=off")}`,
+      },
+    } as unknown as IncomingMessage;
+    const fresh = { headers: {} } as unknown as IncomingMessage;
+    expect(shownCompare(remembered, params("folder=docs"), name)).toBe(
+      "uncommitted",
+    );
+    expect(shownCompare(remembered, params("compare=commits"), name)).toBe(
+      "commits",
+    );
+    expect(shownCompare(remembered, params("worktree=0"), name)).toBe(
+      "commits",
+    );
+    expect(shownCompare(fresh, params("q=x"), name)).toBe("branch");
+    expect(shownCompare(remembered, params(""), viewCookieName("/other"))).toBe(
+      "branch",
+    );
+  });
 });
 
 // The uncommitted comparison can fail where the branch's does not - git refusing to read `HEAD`, say.
@@ -134,8 +165,7 @@ describe("a document's line when the uncommitted work cannot be compared", () =>
             compare: "branch",
           },
         },
-        "rendered",
-        "uncommitted",
+        { view: "rendered", compare: "uncommitted" },
       ),
     );
     expect(html).toContain(

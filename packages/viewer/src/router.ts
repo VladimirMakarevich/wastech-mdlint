@@ -108,7 +108,10 @@ export class ViewerRouter {
   private pageRoutes(): [string, Route][] {
     const { documents, review, config, pages, ctx } = this;
     return [
-      ["/", (_request, response) => documents.redirectToIndex(response)],
+      [
+        "/",
+        (request, response) => documents.redirectToIndex(request, response),
+      ],
       [
         "/search",
         (request, response, params) =>

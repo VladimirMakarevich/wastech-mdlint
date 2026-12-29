@@ -1,4 +1,9 @@
-import { onServerEvent, reloadKeepingScroll } from "./live-reload.js";
+import {
+  onComparisonMoved,
+  onServerEvent,
+  pageCompare,
+  reloadKeepingScroll,
+} from "./live-reload.js";
 import {
   changeLetter,
   changesCount,
@@ -10,14 +15,15 @@ import {
   type ReviewStatus,
 } from "./tree-marks.js";
 
-// The branch's changes, shown wherever a reader is: a count on the header's Changes section, and a
-// letter beside each changed file in the tree with a switch to show only those. With review marks,
-// the count is what is left to review, a dot marks each changed file not yet reviewed, and a second
-// switch shows only those. The server draws them into every page from the review it keeps, without
-// asking git again, so no page but a document's own waits for git before it is drawn; they are asked
-// for here when an event says they moved, and as the page opens when the server had none to draw or
-// no watcher to say when they move. A document the branch deleted has a row of its own, which the
-// server draws: when the review's deletions are no longer the rows the tree shows, the page reloads.
+// The changes of the comparison the page shows - picked above the tree - wherever a reader is: a count
+// on the header's Changes section, and a letter beside each changed file in the tree with a switch to
+// show only those. With review marks, the count is what is left to review, a dot marks each changed
+// file not yet reviewed, and a second switch shows only those. The server draws them into every page
+// from the review it keeps, without asking git again, so no page but a document's own waits for git
+// before it is drawn; they are asked for here when an event says they moved, and as the page opens
+// when the server had none to draw or no watcher to say when they move. A document the comparison
+// deleted has a row of its own, which the server draws: when the review's deletions are no longer the
+// rows the tree shows, the page reloads.
 
 type ChangedDocument = {
   path: string;
@@ -29,6 +35,7 @@ type ChangedDocument = {
 type Changes =
   | {
       status: "ready";
+      compare: string;
       documents: ChangedDocument[];
       review:
         | { state: "ready"; left: number; total: number }
@@ -52,18 +59,20 @@ const DELETIONS_RELOAD_KEY = "wastech-mdlint-viewer:tree-deletions-reload";
 let reloadedForDeletions = false;
 
 export function initChanges(): void {
-  // Drawn by the server only in a git work tree; without it there is nothing to review.
+  // Drawn by the server only in a git work tree; without it there is nothing to review. Its address
+  // names the comparison it opens on, which is the page's.
   const section = document.querySelector<HTMLAnchorElement>(
-    '.section-nav a[href="/changes"]',
+    '.section-nav a[href^="/changes"]',
   );
-  if (section === null) {
+  const compare = pageCompare();
+  if (section === null || compare === undefined) {
     return;
   }
   initFilter();
   reloadedForDeletions =
     takeFromSession(DELETIONS_RELOAD_KEY) && !drawnByServer("changes");
   const refresh = () => {
-    void load(section);
+    void load(section, compare);
   };
   if (drawnByServer("changes")) {
     filterReady = true;
@@ -72,15 +81,21 @@ export function initChanges(): void {
   }
   onServerEvent("change", refresh);
   // A mark saved on any page changes what is left everywhere, and a commit, a checkout or a fetch
-  // can change what changed at all.
+  // can change what the page's comparison lists.
   onServerEvent("review", refresh);
-  onServerEvent("git", refresh);
+  onComparisonMoved(refresh);
 }
 
-async function load(section: HTMLAnchorElement): Promise<void> {
+// The changes of the page's comparison, which the server drew the page with: the JSON compares only
+// what its address names.
+async function load(
+  section: HTMLAnchorElement,
+  compare: string,
+): Promise<void> {
   let data: Changes;
   try {
-    data = (await (await fetch("/api/changes")).json()) as Changes;
+    const query = new URLSearchParams({ compare }).toString();
+    data = (await (await fetch(`/api/changes?${query}`)).json()) as Changes;
   } catch {
     // The server is restarting; the next change event or page load tries again.
     return;
@@ -90,7 +105,7 @@ async function load(section: HTMLAnchorElement): Promise<void> {
       ? new Map(data.documents.map((entry) => [entry.path, entry]))
       : new Map<string, ChangedDocument>();
   markSection(section, data);
-  const deletedRows = markTree(changed);
+  const deletedRows = markTree(changed, compare);
   filterReady = true;
   applyFilter();
   // Only a review that could be made says which documents are deleted; without one the rows stay as
@@ -128,6 +143,7 @@ function markSection(section: HTMLAnchorElement, data: Changes): void {
   const count = changesCount(
     data.documents.length,
     review === null ? null : { left: review.left, total: review.total },
+    data.compare,
   );
   if (count !== undefined) {
     section.append(markElement(count));
@@ -135,7 +151,10 @@ function markSection(section: HTMLAnchorElement, data: Changes): void {
 }
 
 // Redraws every row's marks, and answers which deleted documents the tree has a row for.
-function markTree(changed: Map<string, ChangedDocument>): string[] {
+function markTree(
+  changed: Map<string, ChangedDocument>,
+  compare: string,
+): string[] {
   for (const mark of document.querySelectorAll(
     ".tree-change, .tree-review-dot",
   )) {
@@ -155,7 +174,7 @@ function markTree(changed: Map<string, ChangedDocument>): string[] {
     );
     const entry = changed.get(relPath);
     if (entry !== undefined) {
-      markFile(link, entry);
+      markFile(link, entry, compare);
     }
   }
   // A deleted document's row links to its card on the Changes page, so it names its path apart.
@@ -170,7 +189,7 @@ function markTree(changed: Map<string, ChangedDocument>): string[] {
     deletedRows.push(relPath);
     const entry = changed.get(relPath);
     if (entry !== undefined) {
-      markFile(link, entry);
+      markFile(link, entry, compare);
     }
   }
   return deletedRows;
@@ -178,8 +197,12 @@ function markTree(changed: Map<string, ChangedDocument>): string[] {
 
 // The letter and the dot on one file's row, and the flags its row and every folder above it carry
 // for the switches.
-function markFile(link: HTMLAnchorElement, entry: ChangedDocument): void {
-  const mark = markElement(changeLetter(entry));
+function markFile(
+  link: HTMLAnchorElement,
+  entry: ChangedDocument,
+  compare: string,
+): void {
+  const mark = markElement(changeLetter(entry, compare));
   // Before a findings count, so the two read in the same place on every row that has both.
   const badge = link.querySelector(".tree-badge");
   if (badge === null) {

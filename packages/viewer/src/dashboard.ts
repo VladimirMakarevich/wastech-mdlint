@@ -11,6 +11,8 @@ import {
   type Severity,
 } from "@wastech-mdlint/core";
 
+import { COMPARE_MODES, type CompareMode } from "./changes.js";
+
 // The dashboard: one row per corpus document, with its findings, its size and its place in the link
 // graph, filtered and sorted by what the address asks for. Every number comes from core - findings
 // from the lint run, sizes from `measureDocument` (the counts SIZE-001 checks), links from the
@@ -58,13 +60,18 @@ export type DashboardQuery = {
   flag: LinkFlag[];
   sort: SortKey;
   dir: SortDirection;
-  // Only the documents the branch changed; set by `changed=1`.
+  // Only the documents the comparison changed; set by `changed=1`.
   changed?: boolean;
+  // The comparison the change column and the Changed filter describe, as `compare=` names it. Named
+  // in every address the dashboard page draws - its sort links, its downloads - so each describes
+  // the comparison the page shows, whatever the reader picks in another tab meanwhile; the JSON names
+  // it only when its own address does, and otherwise compares the whole branch.
+  compare?: CompareMode;
 } & Partial<Record<NumericParam, number>>;
 
 /**
- * What the branch did to a document: its letter, when the branch changed it, and the findings the
- * change gave it and took from it - which an unchanged document can have too, when a link of its
+ * What the comparison did to a document: its letter, when the comparison changed it, and the findings
+ * the change gave it and took from it - which an unchanged document can have too, when a link of its
  * broke.
  */
 export type DashboardChange = {
@@ -117,8 +124,10 @@ export type DashboardSource = {
   ruleIds: readonly string[];
   folders: readonly string[];
   // By path, in a review of a branch; `undefined` without one, and then the dashboard has no
-  // Branch column and refuses the Changed filter.
+  // change column and refuses the Changed filter.
   changes?: ReadonlyMap<string, DashboardChange>;
+  // The comparison `changes` describes, set with it.
+  compare?: CompareMode;
 };
 
 export type ParsedDashboardQuery =
@@ -147,6 +156,7 @@ const KNOWN_PARAMS = [
   "sort",
   "dir",
   "changed",
+  "compare",
   ...NUMERIC_PARAMS,
 ];
 
@@ -195,9 +205,9 @@ export function parseDashboardQuery(
   if (!order.ok) {
     return order;
   }
-  const changed = readChanged(values("changed")[0], source.changes);
-  if (!changed.ok) {
-    return changed;
+  const changes = readChanges(values, source.changes);
+  if (!changes.ok) {
+    return changes;
   }
   const query: DashboardQuery = {
     severity: severity.value,
@@ -206,7 +216,7 @@ export function parseDashboardQuery(
     path: values("path")[0] ?? "",
     flag: flag.value,
     ...order.value,
-    ...(changed.value ? { changed: true } : {}),
+    ...changes.value,
   };
   const bounds = readBounds(values);
   if (!bounds.ok) {
@@ -284,6 +294,43 @@ function readSort(
   return { ok: true, value: { sort, dir } };
 }
 
+// What the query asks of the changes: only the changed documents, and from which comparison.
+function readChanges(
+  values: (key: string) => string[],
+  changes: DashboardSource["changes"],
+): Read<Pick<DashboardQuery, "changed" | "compare">> {
+  const changed = readChanged(values("changed")[0], changes);
+  if (!changed.ok) {
+    return changed;
+  }
+  const compare = readCompare(values("compare")[0]);
+  if (!compare.ok) {
+    return compare;
+  }
+  return {
+    ok: true,
+    value: {
+      ...(changed.value ? { changed: true } : {}),
+      ...(compare.value === undefined ? {} : { compare: compare.value }),
+    },
+  };
+}
+
+function readCompare(
+  compare: string | undefined,
+): Read<CompareMode | undefined> {
+  if (compare === undefined) {
+    return { ok: true, value: undefined };
+  }
+  const mode = COMPARE_MODES.find((candidate) => candidate === compare);
+  return mode === undefined
+    ? {
+        ok: false,
+        message: `Unknown comparison "${compare}": use ${COMPARE_MODES.join(", ")}.`,
+      }
+    : { ok: true, value: mode };
+}
+
 function readChanged(
   changed: string | undefined,
   changes: DashboardSource["changes"],
@@ -345,6 +392,9 @@ export function dashboardSearchParams(query: DashboardQuery): URLSearchParams {
   }
   if (query.changed === true) {
     params.set("changed", "1");
+  }
+  if (query.compare !== undefined) {
+    params.set("compare", query.compare);
   }
   for (const key of NUMERIC_PARAMS) {
     const value = query[key];

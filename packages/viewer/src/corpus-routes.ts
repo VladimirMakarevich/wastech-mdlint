@@ -7,6 +7,7 @@ import { h } from "hastscript";
 import { compareStrings } from "@wastech-mdlint/core";
 
 import { dashboardChanges, graphChanges } from "./branch-changes.js";
+import type { CompareMode } from "./changes.js";
 import {
   buildDashboard,
   dashboardCsv,
@@ -26,7 +27,8 @@ import { sendHtml, sendJson } from "./http-send.js";
 import { renderFindingsPanel } from "./findings-panel.js";
 import { renderFolderArticle } from "./folder-page.js";
 import { findingPrompts } from "./prompts.js";
-import { workTreeChanges } from "./review-queries.js";
+import { compareOf, reviewWithContext } from "./review-queries.js";
+import { shownCompare } from "./view-memory.js";
 import { pageHeaders } from "./security.js";
 import type { ViewerContext } from "./viewer-context.js";
 
@@ -72,11 +74,14 @@ export class CorpusRoutes {
     sendHtml(
       response,
       200,
-      await this.ctx.page({
-        title: query ? `Search: ${query}` : "Search",
-        article,
-        query,
-      }),
+      await this.ctx.page(
+        {
+          title: query ? `Search: ${query}` : "Search",
+          article,
+          query,
+        },
+        request,
+      ),
       request.method === "HEAD",
     );
   }
@@ -99,11 +104,14 @@ export class CorpusRoutes {
     sendHtml(
       response,
       200,
-      await this.ctx.page({
-        title: folder === "" ? "All documents" : `${folder}/`,
-        article: renderFolderArticle(folder, corpus.documents),
-        ...(folder === "" ? {} : { displayPath: `${folder}/` }),
-      }),
+      await this.ctx.page(
+        {
+          title: folder === "" ? "All documents" : `${folder}/`,
+          article: renderFolderArticle(folder, corpus.documents),
+          ...(folder === "" ? {} : { displayPath: `${folder}/` }),
+        },
+        request,
+      ),
       request.method === "HEAD",
     );
   }
@@ -136,27 +144,34 @@ export class CorpusRoutes {
     return { folder, focus };
   }
 
-  // `changes=1` marks the branch's changes on a graph view - only the uncommitted work's with
-  // `compare=uncommitted`, which a document's small graph asks for when its page shows that
-  // comparison; without it, or without a branch to compare, the view is the graph as it is.
+  // `changes=1` marks a comparison's changes on a graph view - the one the page shows, or for the
+  // JSON the one its address names; without it, or without a branch to compare, the view is the
+  // graph as it is.
   private async graphWithChanges(
     view: GraphView,
     params: URLSearchParams,
+    compare: CompareMode,
   ): Promise<GraphView> {
     if (params.get("changes") !== "1") {
       return view;
     }
-    const branch = await workTreeChanges(
-      this.ctx,
-      params.get("compare") === "uncommitted" ? "uncommitted" : "branch",
-    );
-    return branch === undefined
+    const changes = await reviewWithContext(this.ctx, compare);
+    return changes === undefined
       ? view
       : withChanges(
           view,
           this.ctx.corpus.graph,
-          graphChanges(branch.review, branch.context),
+          graphChanges(changes.review, changes.context),
         );
+  }
+
+  // The comparison a page shows, read as every page reads it, so the graph or the dashboard marks
+  // the changes its tree marks.
+  private pageCompare(
+    request: IncomingMessage,
+    params: URLSearchParams,
+  ): CompareMode {
+    return shownCompare(request, params, this.ctx.viewCookie);
   }
 
   async sendGraphPage(
@@ -169,6 +184,7 @@ export class CorpusRoutes {
       await this.ctx.sendNotFound(request, response, GRAPH_NOT_FOUND);
       return;
     }
+    const compare = this.pageCompare(request, params);
     const view = await this.graphWithChanges(
       buildGraphView(
         this.ctx.corpus.graph,
@@ -177,22 +193,26 @@ export class CorpusRoutes {
         graphRequest.focus,
       ),
       params,
+      compare,
     );
     sendHtml(
       response,
       200,
-      await this.ctx.page({
-        title: "Link graph",
-        section: "graph",
-        article: renderGraphArticle(
-          view,
-          graphFolders(this.ctx.corpus.documents.keys()),
-          graphRequest.focus,
-          this.ctx.changes === undefined
-            ? undefined
-            : { shown: params.get("changes") === "1" },
-        ),
-      }),
+      await this.ctx.page(
+        {
+          title: "Link graph",
+          section: "graph",
+          article: renderGraphArticle(
+            view,
+            graphFolders(this.ctx.corpus.documents.keys()),
+            graphRequest.focus,
+            this.ctx.changes === undefined
+              ? undefined
+              : { shown: params.get("changes") === "1", compare },
+          ),
+        },
+        request,
+      ),
       request.method === "HEAD",
     );
   }
@@ -216,6 +236,7 @@ export class CorpusRoutes {
           graphRequest.focus,
         ),
         params,
+        compareOf(params),
       ),
     );
   }
@@ -243,11 +264,14 @@ export class CorpusRoutes {
           relPath,
         ),
         params,
+        compareOf(params),
       ),
     );
   }
 
-  private async dashboardSource(): Promise<DashboardSource> {
+  private async dashboardSource(
+    compare: CompareMode,
+  ): Promise<DashboardSource> {
     const findings = this.ctx.diagnostics.messagesByFile;
     // The rules a reader can pick: the ones the config runs, plus any other id a finding carries,
     // such as the report about a malformed suppression comment.
@@ -261,16 +285,19 @@ export class CorpusRoutes {
         ruleIds.add(message.ruleId);
       }
     }
-    const branch = await workTreeChanges(this.ctx);
+    const changes = await reviewWithContext(this.ctx, compare);
     return {
       documents: this.ctx.corpus.documents,
       graph: this.ctx.corpus.graph,
       findings,
       ruleIds: [...ruleIds].sort(compareStrings),
       folders: graphFolders(this.ctx.corpus.documents.keys()),
-      ...(branch === undefined
+      ...(changes === undefined
         ? {}
-        : { changes: dashboardChanges(branch.review, branch.context) }),
+        : {
+            changes: dashboardChanges(changes.review, changes.context),
+            compare,
+          }),
     };
   }
 
@@ -279,27 +306,38 @@ export class CorpusRoutes {
     response: ServerResponse,
     params: URLSearchParams,
   ): Promise<void> {
-    const source = await this.dashboardSource();
-    const parsed = parseDashboardQuery(params, source);
+    const source = await this.dashboardSource(
+      this.pageCompare(request, params),
+    );
+    const read = parseDashboardQuery(params, source);
+    // The page's own comparison goes into every address it draws, though its own address may have
+    // left it to the reader's last choice: a download or a sort is then the selection on screen.
+    const parsed =
+      read.ok && source.compare !== undefined
+        ? { ...read, query: { ...read.query, compare: source.compare } }
+        : read;
     sendHtml(
       response,
       parsed.ok ? 200 : 400,
-      await this.ctx.page({
-        title: "Dashboard",
-        section: "dashboard",
-        firstScreen: true,
-        article: renderDashboardArticle(
-          parsed.ok
-            ? {
-                params,
-                source,
-                ok: true,
-                query: parsed.query,
-                result: buildDashboard(source, parsed.query),
-              }
-            : { params, source, ok: false, message: parsed.message },
-        ),
-      }),
+      await this.ctx.page(
+        {
+          title: "Dashboard",
+          section: "dashboard",
+          firstScreen: true,
+          article: renderDashboardArticle(
+            parsed.ok
+              ? {
+                  params,
+                  source,
+                  ok: true,
+                  query: parsed.query,
+                  result: buildDashboard(source, parsed.query),
+                }
+              : { params, source, ok: false, message: parsed.message },
+          ),
+        },
+        request,
+      ),
       request.method === "HEAD",
     );
   }
@@ -308,7 +346,7 @@ export class CorpusRoutes {
     response: ServerResponse,
     params: URLSearchParams,
   ): Promise<void> {
-    const source = await this.dashboardSource();
+    const source = await this.dashboardSource(compareOf(params));
     const parsed = parseDashboardQuery(params, source, ["format"]);
     const format = params.get("format") ?? "";
     if (!parsed.ok || !["", "json", "csv"].includes(format)) {

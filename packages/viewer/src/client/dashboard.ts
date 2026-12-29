@@ -1,5 +1,5 @@
 import { DashboardRequests } from "./dashboard-requests.js";
-import { onServerEvent } from "./live-reload.js";
+import { onComparisonMoved, onServerEvent } from "./live-reload.js";
 import { initPromptButtons } from "./prompts.js";
 
 // Filters and sorts the dashboard as the reader types, without reloading. It does not filter on its
@@ -86,7 +86,9 @@ export function initDashboard(): void {
   });
 
   // Findings arrive after a save, and an edit changes sizes; either way the rows on screen are stale.
-  // A change that adds or removes documents reloads the whole page instead, through live reload.
+  // So are the change column and the Changed filter after a commit, a checkout or a fetch that moved
+  // what the page compares, which changes nothing on disk. A change that adds or removes documents
+  // reloads the whole page instead, through live reload.
   const refresh = () => {
     const address = requests.refreshAddress();
     if (address !== undefined) {
@@ -95,6 +97,7 @@ export function initDashboard(): void {
   };
   onServerEvent("diagnostics", refresh);
   onServerEvent("change", refresh);
+  onComparisonMoved(refresh);
 }
 
 // Puts a dashboard page's results, summary and sort fields in place of the ones on screen; `false`

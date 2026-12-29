@@ -1537,6 +1537,25 @@ a:hover {
   font-weight: inherit;
 }
 
+/* The comparison every page follows, above the switches that narrow the tree by it. Its caption on a
+   line of its own and the switch across the tree's width: three choices and a caption on one row do
+   not fit a tree's width, and segments as wide as the widest would not either. */
+.tree-compare-row {
+  margin: 0 0 var(--space-3);
+  padding: 0 var(--space-2);
+}
+
+.tree-compare-row .switch-group {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--space-1);
+}
+
+.tree-compare {
+  display: flex;
+}
+
 /* "Only files with findings": a switch row over the tree; with it on, every row without a finding
    below it is hidden. */
 .tree-filter {
@@ -3383,6 +3402,14 @@ a:hover {
   min-height: var(--control-sm);
 }
 
+/* On commits only, that the page marks the whole branch: a remark about the line's text, so it reads
+   quieter than the text, its reason in its tooltip. */
+.changes-banner-note {
+  color: var(--fg-muted);
+  font-size: 12px;
+  cursor: help;
+}
+
 /* The "Viewed" mark and the way to the Changes page act on the document, so they sit together at the
    end of the first row, apart from the text that describes it. */
 .changes-banner-actions {
@@ -3402,14 +3429,14 @@ a:hover {
 
 /* A switch and its caption wrap as one: a caption left at the end of a row, its switch on the next,
    would read as belonging to nothing. */
-.changes-banner-group {
+.switch-group {
   display: inline-flex;
   flex: none;
   align-items: center;
   gap: var(--space-2);
 }
 
-.changes-banner-caption {
+.switch-caption {
   color: var(--fg-muted);
   font-size: 12px;
   font-weight: 500;
@@ -3582,10 +3609,6 @@ a:hover {
   overflow: hidden;
   border: 1px solid var(--border-subtle);
   border-radius: 12px;
-}
-
-.markdown-body .changes-mode {
-  margin: 0 0 var(--space-4);
 }
 
 .markdown-body .changes-summary {
@@ -3938,10 +3961,6 @@ a:hover {
   margin: 0 0 var(--space-4);
 }
 
-.markdown-body .changes-controls .changes-mode {
-  margin: 0;
-}
-
 .markdown-body .changes-review {
   display: flex;
   flex-wrap: wrap;
@@ -4173,8 +4192,12 @@ a:hover {
   padding-right: max(var(--reader-pad-right, 48px), 200px);
 }
 
+/* Shown whether or not the reader hides source line numbers, which are drawn in the same place: blame
+   was asked for on this page, and hidden with the numbers it left the Blame button pressed over
+   nothing. */
 .markdown-body.has-blame [data-blame]::after {
   content: attr(data-line) "\00a0\00a0" attr(data-blame);
+  display: block;
 }
 
 .markdown-body.has-blame [data-blame] {
@@ -4202,8 +4225,9 @@ a:hover {
 
 @media (max-width: 800px) {
   .search-shortcut,
-  /* The article's side padding is too narrow here to hold a number beside it. */
-  .markdown-body [data-line]::after {
+  /* The article's side padding is too narrow here to hold a number beside it, or blame. */
+  .markdown-body [data-line]::after,
+  .markdown-body.has-blame [data-blame]::after {
     display: none;
   }
 

@@ -8,9 +8,9 @@ import type {
 import { markReview, type ReviewMarksView } from "./review-state.js";
 import type { ViewerContext } from "./viewer-context.js";
 
-// The questions several pages ask of the branch review - its context, the reader's marks, the
-// review since the last one - answered in one place, so the Changes page, its JSON, the graph and
-// the dashboard all read the same answer.
+// The questions several pages ask of the review - its context, the reader's marks, the review since
+// the last one - answered in one place, so the Changes page, its JSON, the tree, the graph and the
+// dashboard all read the same answer.
 
 // `compare=commits` limits a review to the branch's commits and `compare=uncommitted` to what is not
 // committed yet; anything else, or nothing, is the whole branch with the work tree, which is what a
@@ -49,15 +49,13 @@ export async function contextOf(
 }
 
 /**
- * What the branch did, for the pages that show it beside everything else - the dashboard and the
- * graph. A review that ends at the files on disk, as both show them: the whole branch, or - for the
- * small graph beside a document shown on the uncommitted comparison - only the uncommitted work, so
- * the graph marks what the page marks. `undefined` outside a git work tree or while there is nothing
- * to compare.
+ * A comparison's review with what it does to the context, for the pages that show changes beside
+ * everything else - the dashboard and the graph - in the comparison they show. `undefined` outside a
+ * git work tree, while there is nothing to compare, or when the context cannot be computed.
  */
-export async function workTreeChanges(
+export async function reviewWithContext(
   ctx: ViewerContext,
-  compare: "branch" | "uncommitted" = "branch",
+  compare: CompareMode,
 ): Promise<{ review: Review; context: ReviewContext } | undefined> {
   if (ctx.changes === undefined) {
     return undefined;
@@ -96,8 +94,22 @@ export async function asMarked(
   if (review.mode === "branch" || ctx.changes === undefined) {
     return review;
   }
-  const branch = await ctx.changes.review("branch");
-  if ("available" in branch) {
+  return withBranchNames(review, await ctx.changes.review("branch"));
+}
+
+/**
+ * `asMarked` with the branch's review given rather than asked for: a page's tree is drawn from the
+ * reviews already kept, without waiting for git, and the branch's is the one kept longest.
+ */
+export function withBranchNames(
+  review: Review,
+  branch: ReviewResult | undefined,
+): Review {
+  if (
+    review.mode === "branch" ||
+    branch === undefined ||
+    "available" in branch
+  ) {
     return review;
   }
   const renamed = new Map(

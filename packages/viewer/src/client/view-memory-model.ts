@@ -1,8 +1,8 @@
-// What the page script remembers of the switches above a changed document and on the Changes page:
-// the comparison (`compare`), its baseline (`since`) and the view (`diff`). The server reads the same
-// cookie where an address names none of them, so the next document opens as the reader left the
-// last; the address always wins over it. Kept apart from the script that touches the page, so it is
-// tested without one.
+// What the page script remembers of the switches: the comparison (`compare`), picked above the tree on
+// every page, and its baseline (`since`) and the view (`diff`), picked above a changed document and on
+// the Changes page. The server reads the same cookie where an address names none of them, so the next
+// page opens as the reader left the last; the address always wins over it. Kept apart from the script
+// that touches the page, so it is tested without one.
 
 // Long enough to outlive any break between two sessions of work, which is the point of keeping it.
 const ONE_YEAR_SECONDS = 365 * 24 * 60 * 60;
@@ -13,11 +13,10 @@ const CHOICES: Record<string, readonly string[]> = {
   diff: ["rendered", "source", "off"],
 };
 
-// Which choice each switch makes, by its class: the comparison on a document's page and on the
-// Changes page, the baseline on both, the view on a document's.
+// Which choice each switch makes, by its class: the comparison above the tree, the baseline on a
+// document's page and on the Changes page, the view on a document's.
 const SWITCHES: readonly (readonly [string, string])[] = [
-  ["changes-compare", "compare"],
-  ["changes-mode", "compare"],
+  ["tree-compare", "compare"],
   ["changes-since", "since"],
   ["changes-view", "diff"],
 ];

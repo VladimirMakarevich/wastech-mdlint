@@ -254,8 +254,11 @@ async function refreshAfterGitMove(
   ctx: ViewerContext,
   changes: ChangeTracker,
 ): Promise<void> {
-  if (await changes.gitMoved().catch(() => false)) {
-    ctx.events.broadcast("git", {});
+  const moved = await changes.gitMoved().catch(() => []);
+  if (moved.length > 0) {
+    // Named, so a page reloads only when its own comparison moved: the base branch moving moves the
+    // branch's review and leaves the uncommitted work's as it was.
+    ctx.events.broadcast("git", { compares: moved });
     changes.warm();
   }
 }

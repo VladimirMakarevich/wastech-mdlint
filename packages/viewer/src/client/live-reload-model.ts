@@ -56,3 +56,28 @@ export class StreamPosition {
       : `/events?${new URLSearchParams({ seen: this.seen }).toString()}`;
   }
 }
+
+/**
+ * Whether a `git` event moved the comparison a page shows. The server names the comparisons whose
+ * review it found moved, since they do not all move together: the base branch moving - a fetch -
+ * moves the branch's review and leaves the uncommitted work's, and a page on that comparison has
+ * nothing to redraw. An event that names none - from a server that does not say - or a page that
+ * names no comparison counts as moved, as reloading once too often costs less than showing a stale
+ * list.
+ */
+export function movesComparison(
+  data: string,
+  compare: string | undefined,
+): boolean {
+  let compares: unknown;
+  try {
+    compares = (JSON.parse(data) as { compares?: unknown }).compares;
+  } catch {
+    return true;
+  }
+  return (
+    compare === undefined ||
+    !Array.isArray(compares) ||
+    compares.includes(compare)
+  );
+}

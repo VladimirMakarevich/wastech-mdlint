@@ -6,9 +6,9 @@ import {
   withPageChoices,
 } from "./view-memory-model.js";
 
-// Remembers the switches' choices, so the next document opens as the reader left the last one. Only
-// on the pages that have them - the Changes page and a changed document's - which name the cookie,
-// as the server names it after the repository.
+// Remembers the switches' choices, so the next page opens as the reader left the last one. On every
+// page in a git work tree, which has the comparison's switch above its tree and names the cookie, as
+// the server names it after the repository.
 //
 // A choice is remembered when the reader clicks a switch, and only that switch's choice: a page
 // opened from a bookmark or a shared link shows what its address names without making it the
@@ -18,14 +18,19 @@ export function initViewMemory(): void {
   const meta = (name: string) =>
     document.querySelector<HTMLMetaElement>(`meta[name="${name}"]`)?.content;
   const cookie = meta("wastech-view-cookie");
-  const choices = meta("wastech-view");
-  if (cookie === undefined || choices === undefined) {
+  if (cookie === undefined) {
     return;
   }
-  const address = withPageChoices(
-    new URLSearchParams(location.search),
-    new URLSearchParams(choices),
-  );
+  // Only the pages whose own switches act on what they show - the Changes page and a changed
+  // document's - name their choices, for their address to keep.
+  const choices = meta("wastech-view");
+  const address =
+    choices === undefined
+      ? undefined
+      : withPageChoices(
+          new URLSearchParams(location.search),
+          new URLSearchParams(choices),
+        );
   if (address !== undefined) {
     const url = new URL(location.href);
     url.search = address.toString();

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { EventHub } from "../src/event-hub.js";
 import {
+  movesComparison,
   SERVER_EVENTS,
   StreamPosition,
 } from "../src/client/live-reload-model.js";
@@ -61,6 +62,26 @@ describe("StreamPosition", () => {
     const position = new StreamPosition(undefined);
     position.receive(id(5));
     expect(position.url).toBe(`/events?seen=${id(5)}`);
+  });
+});
+
+// A move of git names the comparisons it moved, so a page reloads only for its own: a fetch that moves
+// the base branch moves the branch's review and not the uncommitted work's. Anything the page cannot
+// read as such a list reloads it, since a stale list is the worse mistake.
+describe("movesComparison", () => {
+  it("is true for a page whose comparison the event names, and only then", () => {
+    const fetched = JSON.stringify({ compares: ["branch", "commits"] });
+    expect(movesComparison(fetched, "branch")).toBe(true);
+    expect(movesComparison(fetched, "commits")).toBe(true);
+    expect(movesComparison(fetched, "uncommitted")).toBe(false);
+  });
+
+  it("is true when the event or the page names nothing to compare", () => {
+    expect(movesComparison("{}", "uncommitted")).toBe(true);
+    expect(movesComparison("not json", "branch")).toBe(true);
+    expect(
+      movesComparison(JSON.stringify({ compares: ["branch"] }), undefined),
+    ).toBe(true);
   });
 });
 

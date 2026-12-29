@@ -307,6 +307,7 @@ describe("pages", () => {
               { href_matches: "/doc/*" },
               { not: { selector_matches: 'a[href^="#"]' } },
               { not: { selector_matches: ".blame-toggle" } },
+              { not: { selector_matches: ".tree-compare a" } },
             ],
           },
           eagerness: "moderate",
