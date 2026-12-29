@@ -249,27 +249,37 @@ describe("watchRepository", () => {
         { skipped: ["out"] },
         20,
       );
+      // A watch reports nothing until it runs, and nothing says when that is. On macOS a recursive
+      // watch is an FSEvents stream that libuv creates on a thread of its own after `fs.watch` has
+      // returned, and the stream reports only what happens after it exists: a file written in
+      // between is never reported, however long the test then waits. Each new watch a rescope
+      // starts has the same gap. So a write the test must see is repeated until it is seen.
+      const writeUntilReported = (relPath: string) => {
+        let revision = 0;
+        return until(async () => {
+          revision += 1;
+          await writeFile(
+            path.join(dir!, ...relPath.split("/")),
+            `revision ${String(revision)}\n`,
+          );
+          return reported().includes(relPath);
+        });
+      };
       try {
+        // Only a watch known to run can show that the skipped folder is left out: a write made
+        // before it started would go unreported whatever the scope said.
+        expect(await writeUntilReported("docs/a.md")).toBe(true);
         await writeFile(path.join(dir, "out", "report.html"), "first\n");
-        await writeFile(path.join(dir, "docs", "a.md"), "a\n");
-        expect(await until(() => reported().includes("docs/a.md"))).toBe(true);
+        // Events arrive in the order the files were written, so once a save made after the skipped
+        // folder's is reported, a report of that folder would have arrived first.
+        await writeFile(path.join(dir, "docs", "b.md"), "b\n");
+        expect(await until(() => reported().includes("docs/b.md"))).toBe(true);
         expect(
           reported().filter((relPath) => relPath.startsWith("out")),
         ).toEqual([]);
 
         watching.rescope({ skipped: [] });
-        // Written again until seen: the new watch may take a moment to reach the folder.
-        let revision = 0;
-        expect(
-          await until(async () => {
-            revision += 1;
-            await writeFile(
-              path.join(dir!, "out", "report.html"),
-              `revision ${String(revision)}\n`,
-            );
-            return reported().includes("out/report.html");
-          }),
-        ).toBe(true);
+        expect(await writeUntilReported("out/report.html")).toBe(true);
         expect(lost).toEqual([]);
       } finally {
         watching.close();
