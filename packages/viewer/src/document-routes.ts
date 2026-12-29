@@ -220,11 +220,27 @@ export class DocumentRoutes {
         review,
         ...problem,
         marked: { review: branch, compare: "branch" },
+        ...(asked === "commits" && !(await this.inCommits(document))
+          ? { outsideCommits: true as const }
+          : {}),
       };
     }
     return review === undefined
       ? undefined
       : { compare, review, marked: { review, compare } };
+  }
+
+  // Whether the commits-only list has a card for the document. A page on that comparison shows the
+  // whole branch, which also lists documents only the uncommitted work changed; their way back must
+  // not lead to a list without them. Matched by path alone: that list ends at the last commit, so its
+  // text is not the one on disk.
+  private async inCommits(document: ParsedDocument): Promise<boolean> {
+    const review = await this.ctx.changes?.review("commits");
+    return (
+      review !== undefined &&
+      !("available" in review) &&
+      review.documents.some((entry) => entry.path === document.path)
+    );
   }
 
   /**
@@ -322,13 +338,16 @@ export class DocumentRoutes {
     sendHtml(
       response,
       200,
-      await this.ctx.page({
-        ...this.withReviewParts(params, shown, introChanged),
-        // Only where the page has the switches: elsewhere none of the choices changes what it shows.
-        ...(changes === undefined
-          ? {}
-          : { viewChoices: viewQuery(asked).toString() }),
-      }),
+      await this.ctx.page(
+        {
+          ...this.withReviewParts(params, shown, introChanged),
+          // Only where the page has the switches: elsewhere none of the choices changes what it shows.
+          ...(changes === undefined
+            ? {}
+            : { viewChoices: viewQuery(asked).toString() }),
+        },
+        request,
+      ),
       request.method === "HEAD",
     );
   }
@@ -376,7 +395,15 @@ export class DocumentRoutes {
       changeBanner:
         changes === undefined
           ? undefined
-          : renderChangeBanner(changes, view, shown.compare, reviewed),
+          : renderChangeBanner(
+              changes,
+              {
+                view,
+                compare: shown.compare,
+                blame: annotate !== undefined,
+              },
+              reviewed,
+            ),
     };
     if (review !== undefined && view === "source") {
       // The diff takes the article's place. The outline is left out with the rendered text, since
@@ -541,17 +568,23 @@ export class DocumentRoutes {
     sendHtml(
       response,
       200,
-      await this.ctx.page({
-        title: relPath,
-        article: await sourceArticle(relPath, absolutePath),
-        displayPath: relPath,
-        absolutePath: this.ctx.absolutePathOf(relPath),
-      }),
+      await this.ctx.page(
+        {
+          title: relPath,
+          article: await sourceArticle(relPath, absolutePath),
+          displayPath: relPath,
+          absolutePath: this.ctx.absolutePathOf(relPath),
+        },
+        request,
+      ),
       request.method === "HEAD",
     );
   }
 
-  async redirectToIndex(response: ServerResponse): Promise<void> {
+  async redirectToIndex(
+    request: IncomingMessage,
+    response: ServerResponse,
+  ): Promise<void> {
     const { corpus } = this.ctx;
     const index = ["README.md", "readme.md", "index.md"].find((name) =>
       corpus.documents.has(name),
@@ -561,16 +594,19 @@ export class DocumentRoutes {
       sendHtml(
         response,
         200,
-        await this.ctx.page({
-          title: "No documents",
-          article: [
-            h("h1", "No documents"),
-            h(
-              "p",
-              "The configured include patterns match no Markdown files in this directory.",
-            ),
-          ],
-        }),
+        await this.ctx.page(
+          {
+            title: "No documents",
+            article: [
+              h("h1", "No documents"),
+              h(
+                "p",
+                "The configured include patterns match no Markdown files in this directory.",
+              ),
+            ],
+          },
+          request,
+        ),
       );
       return;
     }

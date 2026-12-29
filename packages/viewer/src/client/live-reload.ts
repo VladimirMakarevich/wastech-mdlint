@@ -1,4 +1,8 @@
-import { SERVER_EVENTS, StreamPosition } from "./live-reload-model.js";
+import {
+  movesComparison,
+  SERVER_EVENTS,
+  StreamPosition,
+} from "./live-reload-model.js";
 
 // One event stream per page, shared: the reload logic here and the diagnostics panel both listen on
 // it, and a second `EventSource` would hold a second connection open for the same events.
@@ -74,6 +78,27 @@ function disconnect(): void {
   events = undefined;
 }
 
+/**
+ * The comparison the page shows, as the server drew it - the one its scripts ask for when they redraw
+ * what it shows - or nothing outside a git work tree.
+ */
+export function pageCompare(): string | undefined {
+  return document.querySelector<HTMLMetaElement>('meta[name="wastech-compare"]')
+    ?.content;
+}
+
+/**
+ * Listen for the `git` event, when it moved the comparison this page shows: a commit, a checkout, a
+ * reset or a fetch that changed what that comparison lists.
+ */
+export function onComparisonMoved(listener: () => void): void {
+  onServerEvent("git", (data) => {
+    if (movesComparison(data, pageCompare())) {
+      listener();
+    }
+  });
+}
+
 /** Listen for a named server event. */
 export function onServerEvent(
   name: string,
@@ -121,16 +146,15 @@ export function initLiveReload(documentPath: string | undefined): void {
       reloadKeepingScroll();
     }
   });
-  // A commit, a checkout or a fetch moved what the branch is compared with. Only the pages that show
-  // that comparison reload: the Changes page, a changed document's line and marks, and the graph or
-  // dashboard asked to show the branch. The header count and the tree refresh on their own.
-  onServerEvent("git", () => {
+  // A commit, a checkout or a fetch moved what the page's comparison lists. Only the pages that show
+  // that list reload: the Changes page, a changed document's line and marks, and the graph asked to
+  // show it. The header count, the tree and the dashboard refresh on their own.
+  onComparisonMoved(() => {
     const params = new URLSearchParams(location.search);
     if (
       location.pathname === "/changes" ||
       document.querySelector(".changes-banner") !== null ||
-      params.get("changes") === "1" ||
-      params.get("changed") === "1"
+      (location.pathname === "/graph" && params.get("changes") === "1")
     ) {
       reloadKeepingScroll();
     }

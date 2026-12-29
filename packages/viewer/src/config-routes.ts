@@ -38,21 +38,27 @@ export class ConfigRoutes {
     sendHtml(
       response,
       200,
-      await this.ctx.page({
-        title: "Linter config",
-        section: "config",
-        article: await renderConfigArticle(this.ctx.corpus, {
-          allowWrites: this.ctx.allowConfigWrites,
-          showAbsolutePath: this.ctx.showAbsolutePaths,
-          canOpen: this.ctx.openRefused === undefined,
-          editor: await configApi(this.ctx.corpus, this.ctx.allowConfigWrites),
-          // Without a token the server refuses every preview, save and open, so the page offers
-          // none: the editor's script starts only where the page carries one.
-          readOnly: this.ctx.changeToken === undefined,
-        }),
-        changeToken: this.ctx.changeToken,
-        scriptFirst: true,
-      }),
+      await this.ctx.page(
+        {
+          title: "Linter config",
+          section: "config",
+          article: await renderConfigArticle(this.ctx.corpus, {
+            allowWrites: this.ctx.allowConfigWrites,
+            showAbsolutePath: this.ctx.showAbsolutePaths,
+            canOpen: this.ctx.openRefused === undefined,
+            editor: await configApi(
+              this.ctx.corpus,
+              this.ctx.allowConfigWrites,
+            ),
+            // Without a token the server refuses every preview, save and open, so the page offers
+            // none: the editor's script starts only where the page carries one.
+            readOnly: this.ctx.changeToken === undefined,
+          }),
+          changeToken: this.ctx.changeToken,
+          scriptFirst: true,
+        },
+        request,
+      ),
       request.method === "HEAD",
     );
   }

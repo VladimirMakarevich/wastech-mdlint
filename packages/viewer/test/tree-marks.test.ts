@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import type { LintResult } from "@wastech-mdlint/core";
 
 import * as client from "../src/client/tree-marks.js";
-import type { Review } from "../src/changes.js";
+import { COMPARE_MODES, type Review } from "../src/changes.js";
 import { Diagnostics } from "../src/diagnostics.js";
 import { renderTree } from "../src/page-tree.js";
 import * as server from "../src/tree-marks.js";
@@ -83,40 +83,70 @@ describe("tree marks", () => {
         serverHtml(server.findingsBadge(counts)),
       );
     }
-    for (const file of [
-      { status: "A" as const, review: null },
-      { status: "M" as const, review: null },
-      { status: "D" as const, review: null },
-      { status: "R" as const, oldPath: "old/name.md", review: null },
-    ]) {
-      expect(clientHtml(client.changeLetter(file))).toBe(
-        serverHtml(server.changeLetter(file)),
-      );
+    for (const compare of COMPARE_MODES) {
+      for (const file of [
+        { status: "A" as const, review: null },
+        { status: "M" as const, review: null },
+        { status: "D" as const, review: null },
+        { status: "R" as const, oldPath: "old/name.md", review: null },
+      ]) {
+        expect(clientHtml(client.changeLetter(file, compare))).toBe(
+          serverHtml(server.changeLetter(file, compare)),
+        );
+      }
     }
     for (const status of ["unreviewed", "changed", "reviewed", null] as const) {
       expect(clientHtml(client.reviewDot(status)), String(status)).toBe(
         serverHtml(server.reviewDot(status)),
       );
     }
-    for (const [changed, review] of [
-      [0, null],
-      [3, null],
-      [1, null],
-      [3, { left: 2, total: 3 }],
-      [1, { left: 0, total: 1 }],
-    ] as const) {
-      expect(clientHtml(client.changesCount(changed, review))).toBe(
-        serverHtml(server.changesCount({ files: new Map(), changed, review })),
-      );
+    for (const compare of COMPARE_MODES) {
+      for (const [changed, review] of [
+        [0, null],
+        [3, null],
+        [1, null],
+        [3, { left: 2, total: 3 }],
+        [1, { left: 0, total: 1 }],
+      ] as const) {
+        expect(clientHtml(client.changesCount(changed, review, compare))).toBe(
+          serverHtml(
+            server.changesCount({ compare, files: new Map(), changed, review }),
+          ),
+        );
+      }
     }
-    // Spot-checked as written, so the comparison above cannot pass on two empty strings.
+    // Spot-checked as written, so the comparisons above cannot pass on two empty strings, and so a
+    // tooltip names the comparison it counts.
     expect(serverHtml(server.findingsBadge({ errors: 1, warnings: 2 }))).toBe(
       '<span class="tree-badge tree-badge-error" title="1 error, 2 warnings">3</span>',
+    );
+    expect(
+      serverHtml(
+        server.changeLetter(
+          { status: "R", oldPath: "old.md", review: null },
+          "uncommitted",
+        ),
+      ),
+    ).toBe(
+      '<span class="tree-change tree-change-R" title="Renamed since the last commit, from old.md">R</span>',
+    );
+    expect(
+      serverHtml(
+        server.changesCount({
+          compare: "commits",
+          files: new Map(),
+          changed: 3,
+          review: { left: 2, total: 3 },
+        }),
+      ),
+    ).toBe(
+      '<span class="segment-count" title="2 of 3 documents changed in this branch&#x27;s commits left to review">2/3</span>',
     );
   });
 
   it("are current only where the page will be told when they change", async () => {
     const review = {
+      mode: "branch",
       documents: [
         { path: "docs/a.md", status: "M" },
         { path: "b.md", status: "R", oldPath: "old.md" },
@@ -126,6 +156,7 @@ describe("tree marks", () => {
     const early = await server.treeMarksOf({
       diagnostics: pending,
       review: undefined,
+      branch: undefined,
       reviewStore: undefined,
       watch: true,
     });
@@ -150,6 +181,7 @@ describe("tree marks", () => {
     const watched = await server.treeMarksOf({
       diagnostics: linted,
       review,
+      branch: review,
       reviewStore: undefined,
       watch: true,
     });
@@ -157,7 +189,8 @@ describe("tree marks", () => {
     expect(watched.findings).toEqual({
       "docs/a.md": { errors: 1, warnings: 0 },
     });
-    expect(watched.changes).toEqual({
+    expect(watched.changes).toStrictEqual({
+      compare: "branch",
       files: new Map([
         ["docs/a.md", { status: "M", review: null }],
         ["b.md", { status: "R", oldPath: "old.md", review: null }],
@@ -169,6 +202,7 @@ describe("tree marks", () => {
     const unwatched = await server.treeMarksOf({
       diagnostics: linted,
       review,
+      branch: review,
       reviewStore: undefined,
       watch: false,
     });
@@ -180,6 +214,7 @@ describe("tree marks", () => {
     const marks: server.TreeMarks = {
       findings: { "docs/deep/a.md": { errors: 0, warnings: 2 } },
       changes: {
+        compare: "branch",
         files: new Map([
           ["docs/deep/a.md", { status: "M", review: "changed" }],
           ["docs/b.md", { status: "A", review: "reviewed" }],
@@ -217,6 +252,7 @@ describe("tree marks", () => {
     const marks: server.TreeMarks = {
       findings: { "docs/a.md": { errors: 1, warnings: 0 } },
       changes: {
+        compare: "branch",
         files: new Map([
           ["docs/b.md", { status: "D", review: "unreviewed" }],
           ["gone/only.md", { status: "D", review: "reviewed" }],
@@ -262,10 +298,38 @@ describe("tree marks", () => {
     expect(html.match(/class="tree-deleted"/g)).toHaveLength(2);
   });
 
+  // The tree marks the comparison the page shows. Its letters said "in this branch" whatever was
+  // compared, and a deleted document's row opened the whole branch's list while the tree counted the
+  // uncommitted work's - a list in which a deletion already committed has no card.
+  it("name the comparison they mark, and lead a deleted row to that comparison's list", () => {
+    const marks: server.TreeMarks = {
+      findings: undefined,
+      changes: {
+        compare: "uncommitted",
+        files: new Map([
+          ["a.md", { status: "M", review: null }],
+          ["gone.md", { status: "D", review: null }],
+        ]),
+        changed: 2,
+        review: null,
+      },
+      current: ["changes"],
+    };
+    const html = toHtml(renderTree(["a.md"], undefined, marks));
+    expect(html).toContain(
+      '<span class="tree-change tree-change-M" title="Modified since the last commit">M</span>',
+    );
+    expect(html).toContain(
+      '<a class="tree-deleted" href="/changes?compare=uncommitted#change.gone.md" title="gone.md" data-path="gone.md">',
+    );
+    expect(html).not.toContain("in this branch");
+  });
+
   it("draw no deleted row for a path that is a document again", () => {
     const marks: server.TreeMarks = {
       findings: undefined,
       changes: {
+        compare: "branch",
         files: new Map([["a.md", { status: "D", review: null }]]),
         changed: 1,
         review: null,

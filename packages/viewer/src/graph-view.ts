@@ -10,7 +10,9 @@ import {
   type ParsedDocument,
 } from "@wastech-mdlint/core";
 
+import type { CompareMode } from "./changes.js";
 import { documentHref, documentTitle } from "./render-document.js";
+import { COMPARE_PLACES } from "./tree-marks.js";
 
 // What the link graph page draws: core's `ContextGraph`, cut down to one folder and shaped for a
 // picture. Nothing here walks the graph on its own; a focused document's neighbors come from core's
@@ -243,8 +245,9 @@ export function renderGraphArticle(
   view: GraphView,
   folders: readonly string[],
   focus: string | undefined,
-  // Set in a git work tree, where the graph can show the branch's changes: whether it does.
-  changes?: { shown: boolean },
+  // Set in a git work tree, where the graph can show a comparison's changes: whether it does, and
+  // the comparison the page shows, which the rest of the page follows too.
+  changes?: { shown: boolean; compare: CompareMode },
 ): ElementContent[] {
   return [
     h("h1", "Link graph"),
@@ -278,8 +281,17 @@ export function renderGraphArticle(
               value: "1",
               checked: changes.shown,
             }),
-            " Show the branch's changes",
+            ` Show the changes ${COMPARE_PLACES[changes.compare]}`,
           ]),
+      // Sent with the form, so picking a folder keeps the comparison the page shows rather than
+      // whatever the reader picks in another tab meanwhile.
+      changes === undefined
+        ? undefined
+        : h("input", {
+            type: "hidden",
+            name: "compare",
+            value: changes.compare,
+          }),
       h("button", { type: "submit" }, "Show"),
     ]),
     h("p.graph-summary", graphSummary(view, focus, changes)),
@@ -289,6 +301,7 @@ export function renderGraphArticle(
         dataFolder: view.folder,
         dataFocus: focus,
         dataChanges: changes?.shown === true ? "1" : undefined,
+        dataCompare: changes?.shown === true ? changes.compare : undefined,
       },
       [
         h(
@@ -306,7 +319,7 @@ export function renderGraphArticle(
 function graphSummary(
   view: GraphView,
   focus: string | undefined,
-  changes: { shown: boolean } | undefined,
+  changes: { shown: boolean; compare: CompareMode } | undefined,
 ): string {
   const links = view.edges.filter((edge) => edge.change !== "removed");
   const summary = [
@@ -322,7 +335,7 @@ function graphSummary(
     const added = view.edges.filter((edge) => edge.change === "added").length;
     const removed = view.edges.length - links.length;
     summary.push(
-      `This branch changed ${plural(changed, "document")} here and reaches ${affected} more; it linked ${plural(added, "pair")} and unlinked ${removed}.`,
+      `Changed ${COMPARE_PLACES[changes.compare]}: ${plural(changed, "document")} here, reaching ${affected} more; ${plural(added, "pair")} linked and ${removed} unlinked.`,
     );
   }
   if (view.focus !== null) {

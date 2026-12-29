@@ -8,6 +8,7 @@ import type {
   ParsedHeading,
 } from "@wastech-mdlint/core";
 
+import { COMPARE_SEGMENTS, switchGroup } from "./change-banner.js";
 import type { BlockChange } from "./change-marks.js";
 import type { CompareMode } from "./changes.js";
 import { renderTree } from "./page-tree.js";
@@ -88,6 +89,13 @@ export type PageParams = {
   // Whether review marks are on - a git work tree, on a loopback binding - so the tree also has a
   // switch for the changed files not yet reviewed. The same on every page, like `showChanges`.
   showReview?: boolean;
+  // In a git work tree: the comparison the page shows - its address's, else the reader's last choice
+  // - which its tree, its count and everything else on it that shows changes follow, and the address
+  // of this same page on each comparison, for the switch above the tree.
+  compare?: {
+    shown: CompareMode;
+    hrefs: Readonly<Record<CompareMode, string>>;
+  };
   // The marks beside the tree's files and on the Changes section, drawn into the page so it is whole
   // from its first frame.
   marks?: TreeMarks;
@@ -247,15 +255,18 @@ function renderHead(params: PageParams): Element {
           name: "wastech-events",
           content: params.eventSequence,
         }),
-    ...(params.viewChoices === undefined || params.viewCookie === undefined
-      ? []
-      : [
-          h("meta", { name: "wastech-view", content: params.viewChoices }),
-          h("meta", {
-            name: "wastech-view-cookie",
-            content: params.viewCookie,
-          }),
-        ]),
+    params.viewChoices === undefined
+      ? undefined
+      : h("meta", { name: "wastech-view", content: params.viewChoices }),
+    // Every page with the comparison's switch remembers it, so the cookie's name is on every one.
+    params.compare === undefined || params.viewCookie === undefined
+      ? undefined
+      : h("meta", { name: "wastech-view-cookie", content: params.viewCookie }),
+    // What the page's scripts ask the server for when they redraw its marks, so a redrawn count or
+    // letter describes the same comparison as the one the server drew.
+    params.compare === undefined
+      ? undefined
+      : h("meta", { name: "wastech-compare", content: params.compare.shown }),
     h("title", `${params.title} · ${params.siteName}`),
     h("link", { rel: "icon", href: "/favicon.ico" }),
     // Classic and blocking, ahead of the stylesheet, so a stored theme is applied before the
@@ -349,7 +360,7 @@ function renderSectionNav(params: PageParams): Element {
     ),
     sectionLink(params, "dashboard", "/dashboard", "Dashboard"),
     params.showChanges === true
-      ? sectionLink(params, "changes", "/changes", [
+      ? sectionLink(params, "changes", changesSectionHref(params), [
           "Changes",
           params.marks?.changes === undefined
             ? undefined
@@ -358,6 +369,15 @@ function renderSectionNav(params: PageParams): Element {
       : undefined,
     sectionLink(params, "config", "/config", "Config"),
   ]);
+}
+
+// The Changes section opens on the comparison its count describes. Named rather than left to the
+// reader's last choice, which another tab may have changed since this page was drawn: the link would
+// then open on a list other than the one its count counts.
+function changesSectionHref(params: PageParams): string {
+  return params.compare === undefined
+    ? "/changes"
+    : `/changes?${new URLSearchParams({ compare: params.compare.shown }).toString()}`;
 }
 
 // Hidden without script, which it needs to do anything. With script, the stylesheet lays it out
@@ -414,6 +434,7 @@ function renderSidebar(params: PageParams): Element {
         // would be no list at all.
         h("details.sidebar-disclosure", { open: true }, [
           h("summary.sidebar-summary", "Documents"),
+          renderCompareSwitch(params),
           ...renderTreeFilters(params),
           renderTree(params.documentPaths, params.documentPath, params.marks),
         ]),
@@ -424,6 +445,44 @@ function renderSidebar(params: PageParams): Element {
     h("script", { src: "/assets/tree-state.js" }),
     columnResizer("sidebar", "Resize the document tree"),
   ]);
+}
+
+/**
+ * Which comparison every part of the viewer that shows changes follows: the tree's letters, dots and
+ * switches below it, the header's count, the Changes page, a document's line, the dashboard and the
+ * graph. Above the tree, the change set it marks for the whole repository, since that is what it
+ * changes: drawn above one document, as it once was, it looked like a choice about that document
+ * while it changed what every page showed, and the parts of a page that showed the whole repository
+ * did not follow it, so one page could count 25 changed documents and list 2.
+ *
+ * Plain links to this same page on each comparison, which work without script; the page script
+ * remembers the one clicked for the pages opened after it.
+ */
+function renderCompareSwitch(params: PageParams): Element | undefined {
+  const { compare } = params;
+  if (compare === undefined) {
+    return undefined;
+  }
+  return h(
+    "div.tree-compare-row",
+    switchGroup(
+      "Compare",
+      h(
+        "nav.tree-compare.segmented.is-compact",
+        { ariaLabel: "Compare" },
+        COMPARE_SEGMENTS.map(([value, label]) =>
+          h(
+            "a.segment",
+            {
+              href: compare.hrefs[value],
+              ariaCurrent: value === compare.shown ? "page" : undefined,
+            },
+            label,
+          ),
+        ),
+      ),
+    ),
+  );
 }
 
 // The switches that narrow the tree, then the lines they show when nothing is left. Hidden until
@@ -519,6 +578,17 @@ function sectionLink(
   );
 }
 
+// The full graph centered on a document, marking the same changes its small graph marks: the reader
+// opens it to see more of what they were looking at, not the graph without the changes.
+function fullGraphHref(documentPath: string, params: PageParams): string {
+  const query = new URLSearchParams({ focus: documentPath });
+  if (params.localGraphChanges !== undefined) {
+    query.set("changes", "1");
+    query.set("compare", params.localGraphChanges);
+  }
+  return `/graph?${query.toString()}`;
+}
+
 /** Article content for an already-sanitized HTML string. */
 export function rawHtml(html: string): ElementContent[] {
   return [{ type: "raw", value: html }];
@@ -561,9 +631,7 @@ function renderRail(params: PageParams): Element | undefined {
             ),
             h(
               "a.local-graph-open",
-              {
-                href: `/graph?${new URLSearchParams({ focus: params.documentPath }).toString()}`,
-              },
+              { href: fullGraphHref(params.documentPath, params) },
               "Open in the full graph",
             ),
           ]),

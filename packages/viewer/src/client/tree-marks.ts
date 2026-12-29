@@ -16,11 +16,23 @@ export type MarkSpec = {
 };
 
 const STATUS_NAMES: Record<ChangeLetter, string> = {
-  A: "Added in this branch",
-  M: "Modified in this branch",
-  D: "Deleted in this branch",
-  R: "Renamed in this branch",
+  A: "Added",
+  M: "Modified",
+  D: "Deleted",
+  R: "Renamed",
 };
+
+// Where a comparison's changes were made, as a tooltip ends. A comparison the server names that this
+// script does not know reads as the whole branch's, the default.
+const COMPARE_PLACES: Record<string, string> = {
+  branch: "in this branch",
+  commits: "in this branch's commits",
+  uncommitted: "since the last commit",
+};
+
+function placeOf(compare: string): string {
+  return COMPARE_PLACES[compare] ?? "in this branch";
+}
 
 const REVIEW_NAMES: Record<Exclude<ReviewStatus, "reviewed">, string> = {
   unreviewed: "Not reviewed yet",
@@ -46,19 +58,21 @@ export function findingsBadge(counts: {
   };
 }
 
-/** The letter of what the branch did to a file, naming where a renamed one came from. */
-export function changeLetter(entry: {
-  status: ChangeLetter;
-  oldPath?: string;
-}): MarkSpec {
+/**
+ * The letter of what the comparison did to a file, naming the comparison and where a renamed one
+ * came from.
+ */
+export function changeLetter(
+  entry: { status: ChangeLetter; oldPath?: string },
+  compare: string,
+): MarkSpec {
+  const name = `${STATUS_NAMES[entry.status]} ${placeOf(compare)}`;
   return {
     className: `tree-change tree-change-${entry.status}`,
     text: entry.status,
     attributes: {
       title:
-        entry.oldPath === undefined
-          ? STATUS_NAMES[entry.status]
-          : `${STATUS_NAMES[entry.status]}, from ${entry.oldPath}`,
+        entry.oldPath === undefined ? name : `${name}, from ${entry.oldPath}`,
     },
   };
 }
@@ -81,27 +95,32 @@ export function reviewDot(status: ReviewStatus | null): MarkSpec | undefined {
 
 /**
  * The count on the header's Changes section: what is left against everything that changed, or only
- * how many changed where marks cannot be read. Nothing when nothing changed.
+ * how many changed where marks cannot be read. Nothing when nothing changed. The tooltip names the
+ * comparison.
  */
 export function changesCount(
   changed: number,
   review: { left: number; total: number } | null,
+  compare: string,
 ): MarkSpec | undefined {
   if (changed === 0) {
     return undefined;
   }
+  const place = placeOf(compare);
   if (review === null) {
     return {
       className: "segment-count",
       text: String(changed),
-      attributes: { title: `${changed} changed ${documents(changed)}` },
+      attributes: {
+        title: `${changed} ${documents(changed)} changed ${place}`,
+      },
     };
   }
   return {
     className: review.left === 0 ? "segment-count is-done" : "segment-count",
     text: `${review.left}/${review.total}`,
     attributes: {
-      title: `${review.left} of ${review.total} changed ${documents(review.total)} left to review`,
+      title: `${review.left} of ${review.total} ${documents(review.total)} changed ${place} left to review`,
     },
   };
 }

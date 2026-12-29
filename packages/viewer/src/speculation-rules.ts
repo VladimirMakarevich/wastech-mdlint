@@ -14,8 +14,11 @@ import { assetHeaders } from "./security.js";
  * own - before the reader ever saw it. A fetched page is only text until it is opened, and when it
  * is opened later than it was fetched, its event stream sends it what happened in between.
  *
- * Left out: links within the page (`#…`), and the header's Blame switch, which makes git blame
- * every line - work for a click that may never come.
+ * Left out: links within the page (`#…`), the header's Blame switch, which makes git blame every
+ * line - work for a click that may never come - and the comparison's switch above the tree, whose
+ * every segment leads to this same page on another comparison: fetched ahead, each would have the
+ * server review that comparison, and a page it serves notes its comparison as the reader's, which
+ * the server then keeps ready after every save - for a choice the reader only pointed at.
  *
  * The header's sections are fetched the same way: the Changes page and the dashboard are the
  * longest waits in the viewer, a fifth of a second of the server's and more, and a reader rests on
@@ -31,6 +34,7 @@ const SPECULATION_RULES = JSON.stringify({
           { href_matches: "/doc/*" },
           { not: { selector_matches: 'a[href^="#"]' } },
           { not: { selector_matches: ".blame-toggle" } },
+          { not: { selector_matches: ".tree-compare a" } },
         ],
       },
       eagerness: "moderate",

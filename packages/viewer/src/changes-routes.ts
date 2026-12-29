@@ -59,32 +59,35 @@ export class ChangesRoutes {
     sendHtml(
       response,
       200,
-      await ctx.page({
-        title: "Changes",
-        section: "changes",
-        firstScreen: true,
-        article: renderChangesArticle(
-          review,
-          mode,
-          await contextOf(ctx, review),
-          marks === undefined || "available" in review
-            ? undefined
-            : {
-                marks,
-                baseline,
-                since:
-                  baseline === "review"
-                    ? await sinceOf(ctx, review, marks)
-                    : new Map(),
-              },
-        ),
-        // The "Viewed" checkboxes send their mark with it.
-        changeToken: marks === undefined ? undefined : ctx.changeToken,
-        viewChoices: new URLSearchParams({
-          compare: mode,
-          since: baseline,
-        }).toString(),
-      }),
+      await ctx.page(
+        {
+          title: "Changes",
+          section: "changes",
+          firstScreen: true,
+          article: renderChangesArticle(
+            review,
+            mode,
+            await contextOf(ctx, review),
+            marks === undefined || "available" in review
+              ? undefined
+              : {
+                  marks,
+                  baseline,
+                  since:
+                    baseline === "review"
+                      ? await sinceOf(ctx, review, marks)
+                      : new Map(),
+                },
+          ),
+          // The "Viewed" checkboxes send their mark with it.
+          changeToken: marks === undefined ? undefined : ctx.changeToken,
+          viewChoices: new URLSearchParams({
+            compare: mode,
+            since: baseline,
+          }).toString(),
+        },
+        request,
+      ),
       request.method === "HEAD",
     );
   }

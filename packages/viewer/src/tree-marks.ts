@@ -1,14 +1,17 @@
 import type { Element } from "hast";
 import { h } from "hastscript";
 
-import type { Review } from "./changes.js";
+import type { CompareMode, Review } from "./changes.js";
 import type { Diagnostics, FileCounts } from "./diagnostics.js";
+import { withBranchNames } from "./review-queries.js";
 import { markReview } from "./review-state.js";
 import type { ReviewStore } from "./review-store.js";
 
 // The marks every page carries beside the documents in its tree and on the header's Changes section:
-// how many findings a file has, the letter of what the branch did to it, a dot while it is left to
-// review, and how much of the branch is left. They are drawn into the page from what the server
+// how many findings a file has, the letter of what the page's comparison did to it, a dot while it is
+// left to review, and how much of that comparison is left. The comparison is the one the page shows
+// everywhere else - picked above the tree - so the count and the letters always describe the list
+// the Changes page opens on. They are drawn into the page from what the server
 // already holds, so a page is whole from its first frame: fetched by the page script instead, they
 // appeared a fifth of a second after every page was drawn, and since the page before had shown
 // them, every navigation took them away and gave them back.
@@ -21,7 +24,7 @@ export type ReviewStatus = "unreviewed" | "reviewed" | "changed";
 
 export type ChangeLetter = "A" | "M" | "D" | "R";
 
-/** A document the branch changed, as the tree marks it. */
+/** A document the comparison changed, as the tree marks it. */
 export type ChangedFile = {
   status: ChangeLetter;
   oldPath?: string;
@@ -30,6 +33,8 @@ export type ChangedFile = {
 };
 
 export type ChangeMarks = {
+  // The comparison the marks describe, which their tooltips name.
+  compare: CompareMode;
   files: ReadonlyMap<string, ChangedFile>;
   // The header's count: every changed document, and what is left to review where marks can be read.
   changed: number;
@@ -48,10 +53,17 @@ export type TreeMarks = {
 };
 
 const STATUS_NAMES: Record<ChangeLetter, string> = {
-  A: "Added in this branch",
-  M: "Modified in this branch",
-  D: "Deleted in this branch",
-  R: "Renamed in this branch",
+  A: "Added",
+  M: "Modified",
+  D: "Deleted",
+  R: "Renamed",
+};
+
+/** Where a comparison's changes were made, as a tooltip ends: "Modified since the last commit". */
+export const COMPARE_PLACES: Record<CompareMode, string> = {
+  branch: "in this branch",
+  commits: "in this branch's commits",
+  uncommitted: "since the last commit",
 };
 
 const REVIEW_NAMES: Record<Exclude<ReviewStatus, "reviewed">, string> = {
@@ -60,14 +72,16 @@ const REVIEW_NAMES: Record<Exclude<ReviewStatus, "reviewed">, string> = {
 };
 
 /**
- * The marks as the server holds them now, without asking git: the review is the one kept from the
- * last request that needed it. A document's page has waited for a current one before it gets here;
- * any other page takes what is kept rather than wait for git, and when nothing is kept, its script
- * asks for the changes as the page opens.
+ * The marks as the server holds them now, without asking git: the review is the one kept for the
+ * page's comparison from the last request that needed it, and `branch` the branch's, which names a
+ * renamed document as the reader's marks know it. A document's page has waited for current ones
+ * before it gets here; any other page takes what is kept rather than wait for git, and when nothing
+ * is kept, its script asks for the changes as the page opens.
  */
 export async function treeMarksOf(state: {
   diagnostics: Diagnostics;
   review: Review | undefined;
+  branch: Review | undefined;
   reviewStore: ReviewStore | undefined;
   watch: boolean;
 }): Promise<TreeMarks> {
@@ -77,7 +91,7 @@ export async function treeMarksOf(state: {
   const changes =
     state.review === undefined
       ? undefined
-      : await changeMarksOf(state.review, state.reviewStore);
+      : await changeMarksOf(state.review, state.branch, state.reviewStore);
   const current: ("findings" | "changes")[] = [];
   if (findings !== undefined) {
     current.push("findings");
@@ -90,12 +104,16 @@ export async function treeMarksOf(state: {
 
 async function changeMarksOf(
   review: Review,
+  branch: Review | undefined,
   reviewStore: ReviewStore | undefined,
 ): Promise<ChangeMarks> {
+  // Named as the marks know them, as the Changes page names them: a review that starts after a
+  // rename lists the document under its new name alone, and its mark under the old one would read as
+  // missing here while that page shows it reviewed.
   const marks =
     reviewStore === undefined
       ? undefined
-      : markReview(review, await reviewStore.read());
+      : markReview(withBranchNames(review, branch), await reviewStore.read());
   const files = new Map<string, ChangedFile>();
   for (const entry of review.documents) {
     const mark =
@@ -107,6 +125,7 @@ async function changeMarksOf(
     });
   }
   return {
+    compare: review.mode,
     files,
     changed: review.documents.length,
     review:
@@ -132,15 +151,17 @@ export function findingsBadge(counts: FileCounts): Element {
   );
 }
 
-/** The letter of what the branch did to a file, naming where a renamed one came from. */
-export function changeLetter(file: ChangedFile): Element {
+/**
+ * The letter of what the comparison did to a file, naming the comparison and where a renamed one
+ * came from.
+ */
+export function changeLetter(file: ChangedFile, compare: CompareMode): Element {
+  const name = `${STATUS_NAMES[file.status]} ${COMPARE_PLACES[compare]}`;
   return h(
     `span.tree-change.tree-change-${file.status}`,
     {
       title:
-        file.oldPath === undefined
-          ? STATUS_NAMES[file.status]
-          : `${STATUS_NAMES[file.status]}, from ${file.oldPath}`,
+        file.oldPath === undefined ? name : `${name}, from ${file.oldPath}`,
     },
     file.status,
   );
@@ -161,24 +182,27 @@ export function reviewDot(status: ReviewStatus | null): Element | undefined {
 /**
  * The count on the header's Changes section: what is left against everything that changed, the queue
  * a reviewer works down, or only how many changed where marks cannot be read. Nothing when nothing
- * changed.
+ * changed. The tooltip names the comparison, since the same count reads differently on each.
  */
 export function changesCount(marks: ChangeMarks): Element | undefined {
   if (marks.changed === 0) {
     return undefined;
   }
   const { review } = marks;
+  const place = COMPARE_PLACES[marks.compare];
   if (review === null) {
     return h(
       "span.segment-count",
-      { title: `${marks.changed} changed ${documents(marks.changed)}` },
+      {
+        title: `${marks.changed} ${documents(marks.changed)} changed ${place}`,
+      },
       String(marks.changed),
     );
   }
   return h(
     `span.segment-count${review.left === 0 ? ".is-done" : ""}`,
     {
-      title: `${review.left} of ${review.total} changed ${documents(review.total)} left to review`,
+      title: `${review.left} of ${review.total} ${documents(review.total)} changed ${place} left to review`,
     },
     `${review.left}/${review.total}`,
   );

@@ -17,8 +17,11 @@ import {
   type SortDirection,
   type SortKey,
 } from "./dashboard.js";
+import { COMPARE_SEGMENTS } from "./change-banner.js";
+import type { CompareMode } from "./changes.js";
 import { FIRST_SCREEN_ID } from "./page.js";
 import { documentHref } from "./render-document.js";
+import { COMPARE_PLACES } from "./tree-marks.js";
 
 // The dashboard page's article: the filter form, the summary line and the table of rows `dashboard.ts`
 // selected and ordered. Nothing here filters or counts; it lays out what it is given.
@@ -61,7 +64,7 @@ export function renderDashboardArticle(page: DashboardPage): ElementContent[] {
         ? renderResults(
             page.query,
             page.result,
-            page.source.changes !== undefined,
+            page.source.changes === undefined ? undefined : page.source.compare,
           )
         : [h("p.dashboard-error", page.message)],
     ),
@@ -196,9 +199,18 @@ function renderWhere(
         ),
       ]),
     ]),
-    source.changes === undefined
+    source.changes === undefined || source.compare === undefined
       ? undefined
-      : controls.checkbox("changed", "1", "Changed in this branch"),
+      : controls.checkbox(
+          "changed",
+          "1",
+          `Changed ${COMPARE_PLACES[source.compare]}`,
+        ),
+    // The comparison the page shows, so the filters the form sends - with script or without -
+    // keep describing it, rather than whatever the reader picks in another tab meanwhile.
+    source.changes === undefined || source.compare === undefined
+      ? undefined
+      : h("input", { type: "hidden", name: "compare", value: source.compare }),
     h("label.filter-field", [
       "Path contains",
       h("input", {
@@ -294,7 +306,8 @@ function sortHeader(query: DashboardQuery, column: Column): Element {
 function renderResults(
   query: DashboardQuery,
   result: DashboardResult,
-  branch: boolean,
+  // The comparison of the change column, where there is one.
+  compare: CompareMode | undefined,
 ): (ElementContent | undefined)[] {
   const exportParams = (format: string) => {
     const params = dashboardSearchParams(query);
@@ -315,30 +328,30 @@ function renderResults(
           "The linter is still checking the corpus, so the finding filters are not applied yet.",
         )
       : undefined,
-    h("div.dashboard-table-wrap", renderTable(query, result, branch)),
+    h("div.dashboard-table-wrap", renderTable(query, result, compare)),
   ];
 }
 
 function renderTable(
   query: DashboardQuery,
   result: DashboardResult,
-  branch: boolean,
+  compare: CompareMode | undefined,
 ): Element {
   const header = (column: Column) => sortHeader(query, column);
   return h("table.dashboard-table", [
     h("thead", [
       h("tr", [
         ...COLUMNS.slice(0, 1).map(header),
-        branch
-          ? h(
+        compare === undefined
+          ? undefined
+          : h(
               "th",
               {
                 scope: "col",
-                title: "What this branch did to the document",
+                title: `What changed in the document ${COMPARE_PLACES[compare]}`,
               },
-              "Branch",
-            )
-          : undefined,
+              compareCaption(compare),
+            ),
         ...COLUMNS.slice(1).map(header),
       ]),
     ]),
@@ -349,13 +362,13 @@ function renderTable(
             h("tr", [
               h(
                 "td.dashboard-empty",
-                { colSpan: COLUMNS.length + (branch ? 1 : 0) },
+                { colSpan: COLUMNS.length + (compare === undefined ? 0 : 1) },
                 "No documents match these filters.",
               ),
             ]),
           ]
         : result.rows.map((row, index) =>
-            renderRow(row, index === FIRST_SCREEN_ROWS),
+            renderRow(row, index === FIRST_SCREEN_ROWS, compare),
           ),
     ),
   ]);
@@ -366,7 +379,11 @@ function renderTable(
 // hundreds follow out of sight.
 const FIRST_SCREEN_ROWS = 40;
 
-function renderRow(row: DashboardRow, belowFirstScreen: boolean): Element {
+function renderRow(
+  row: DashboardRow,
+  belowFirstScreen: boolean,
+  compare: CompareMode | undefined,
+): Element {
   const count = (value: number | null, className: string) =>
     h(
       value !== null && value > 0
@@ -376,7 +393,9 @@ function renderRow(row: DashboardRow, belowFirstScreen: boolean): Element {
     );
   return h("tr", belowFirstScreen ? { id: FIRST_SCREEN_ID } : {}, [
     h("td.dashboard-path", h("a", { href: documentHref(row.path) }, row.path)),
-    row.change === undefined ? undefined : renderChange(row.change),
+    row.change === undefined || compare === undefined
+      ? undefined
+      : renderChange(row.change, compare),
     count(row.errors, "has-errors"),
     count(row.warnings, "has-warnings"),
     h("td.dashboard-rules", [
@@ -410,9 +429,17 @@ function renderRow(row: DashboardRow, belowFirstScreen: boolean): Element {
   ]);
 }
 
-// The branch's column: the document's letter, then the findings it gained and lost, as the Changes
-// page words them.
-function renderChange(change: DashboardChange | null): Element {
+// The comparison's caption, as the switch above the tree words it, for the change column's header.
+function compareCaption(compare: CompareMode): string {
+  return COMPARE_SEGMENTS.find(([value]) => value === compare)?.[1] ?? "Branch";
+}
+
+// The comparison's column: the document's letter, then the findings it gained and lost, as the
+// Changes page words them.
+function renderChange(
+  change: DashboardChange | null,
+  compare: CompareMode,
+): Element {
   if (change === null) {
     return h("td.dashboard-change");
   }
@@ -430,7 +457,7 @@ function renderChange(change: DashboardChange | null): Element {
       ? undefined
       : h(
           "span.change-findings",
-          { title: "Findings this branch added and removed" },
+          { title: `Findings added and removed ${COMPARE_PLACES[compare]}` },
           findings,
         ),
   ]);

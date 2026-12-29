@@ -4,6 +4,7 @@ import { h } from "hastscript";
 import { compareStrings } from "@wastech-mdlint/core";
 
 import { deletedDocumentHref } from "./change-banner.js";
+import type { CompareMode } from "./changes.js";
 import { documentHref } from "./render-document.js";
 import {
   type ChangedFile,
@@ -15,8 +16,8 @@ import {
 
 // The document tree every page carries, with the marks beside its files.
 //
-// Besides the documents on disk it has a row for each document the branch deleted, at the path it
-// had, among the files that were its neighbours. The review lists and counts those documents like
+// Besides the documents on disk it has a row for each document the page's comparison deleted, at the
+// path it had, among the files that were its neighbours. The review lists and counts those documents like
 // every other change, so a tree that showed only the files on disk listed fewer changes than the
 // review it marks, and a reviewer working down the tree never met the deletions. Their folders are
 // drawn even where nothing else is left in them, for the same reason.
@@ -40,6 +41,8 @@ type DirectoryNode = {
 type TreeContext = {
   currentPath: string | undefined;
   marks: TreeMarks | undefined;
+  // The comparison the marks describe; a deleted document's row leads to its card in that list.
+  compare: CompareMode;
   findings: ReadonlySet<string>;
   changed: ReadonlySet<string>;
   unreviewed: ReadonlySet<string>;
@@ -72,6 +75,7 @@ export function renderTree(
   return renderDirectory(root, {
     currentPath,
     marks,
+    compare: marks?.changes?.compare ?? "branch",
     findings: withFolders(Object.keys(marks?.findings ?? {})),
     changed: withFolders(changes.map(([relPath]) => relPath)),
     unreviewed: withFolders(
@@ -162,16 +166,17 @@ function renderDirectory(directory: DirectoryNode, tree: TreeContext): Element {
       h("li", flagsOf(file.path, tree), [
         file.deleted === undefined
           ? fileLink(file.path, tree)
-          : deletedLink(file.path, file.deleted),
+          : deletedLink(file.path, file.deleted, tree.compare),
       ]),
     ),
   ]);
 }
 
-// A file's row: its name, then the branch's letter and the review dot, then its findings, in the
+// A file's row: its name, then the comparison's letter and the review dot, then its findings, in the
 // order the page script puts them in when it redraws them.
 function fileLink(file: string, tree: TreeContext): Element {
-  const changed = tree.marks?.changes?.files.get(file);
+  const changes = tree.marks?.changes;
+  const changed = changes?.files.get(file);
   const findings = tree.marks?.findings;
   // Own keys only: the counts are a plain object keyed by path.
   const counts =
@@ -187,7 +192,9 @@ function fileLink(file: string, tree: TreeContext): Element {
     },
     [
       h("span.tree-name", file.split("/").pop() ?? file),
-      changed === undefined ? undefined : changeLetter(changed),
+      changed === undefined || changes === undefined
+        ? undefined
+        : changeLetter(changed, changes.compare),
       changed === undefined ? undefined : reviewDot(changed.review),
       counts === undefined ? undefined : findingsBadge(counts),
     ],
@@ -198,13 +205,17 @@ function fileLink(file: string, tree: TreeContext): Element {
 // dot, but never a findings count, as the linter no longer reads it. Its path is carried apart from
 // the link, which names the Changes page rather than the document, so the page script can redraw its
 // marks and tell which deletions the tree already shows.
-function deletedLink(file: string, changed: ChangedFile): Element {
+function deletedLink(
+  file: string,
+  changed: ChangedFile,
+  compare: CompareMode,
+): Element {
   return h(
     "a.tree-deleted",
-    { href: deletedDocumentHref(file), title: file, dataPath: file },
+    { href: deletedDocumentHref(file, compare), title: file, dataPath: file },
     [
       h("span.tree-name", file.split("/").pop() ?? file),
-      changeLetter(changed),
+      changeLetter(changed, compare),
       reviewDot(changed.review),
     ],
   );

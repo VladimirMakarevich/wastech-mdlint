@@ -93,6 +93,9 @@ export class ChangeTracker {
   private warming: Promise<void> = Promise.resolve();
   // Whether git's `HEAD` and refs are watched now: from the start, until a watch is lost.
   private watched: boolean;
+  // The comparison the last page drawn showed (`show`): the reader's current choice, which `warm`
+  // and `gitMoved` keep ready beside the branch's.
+  private shown: CompareMode = "branch";
 
   private constructor(
     private readonly corpus: Corpus,
@@ -144,22 +147,54 @@ export class ChangeTracker {
   }
 
   /**
-   * Compute the work-tree review and what it does to the context in the background, ahead of the
-   * first page that needs them. The context - the base linted beside the head - is what the Changes
-   * page, the dashboard's Branch column and a changed document's small graph wait for, a second or so
-   * on a corpus of six hundred documents. Every page used to ask for the changes as it opened, which
-   * computed it on the way; pages now draw the branch's marks from the review alone, so without this
-   * the first of those pages waited for all of it.
+   * Notes the comparison a page is being drawn with. Every page draws its tree and its count from
+   * the review kept for that comparison without waiting for git, so the one the reader chose is the
+   * one to have ready after a save or a commit; kept for the branch alone, every page on another
+   * comparison was drawn without its letters and asked for them a moment later.
+   */
+  show(mode: CompareMode): void {
+    this.shown = mode;
+  }
+
+  // The comparisons kept ready: the branch's, which a document's page always asks for - its "Viewed"
+  // mark is made against it, and a rename's earlier name comes from it - and the one the reader's
+  // pages show.
+  private keptModes(): CompareMode[] {
+    return this.shown === "branch" ? ["branch"] : ["branch", this.shown];
+  }
+
+  // The comparisons whose context is kept ready: the one the reader's pages show, and on commits
+  // only the branch's too, since a document's page shows the file on disk and so marks the whole
+  // branch there - its small graph waits for that context. The branch's context is a lint of two
+  // corpora, not worth computing in the background for a reader who is not looking at it.
+  private contextModes(): CompareMode[] {
+    return this.shown === "commits" ? ["branch", "commits"] : [this.shown];
+  }
+
+  /**
+   * Compute the reviews kept ready, and what the shown one does to the context, in the background,
+   * ahead of the first page that needs them. The context - the base linted beside the head - is what
+   * the Changes page, the dashboard's change column and a changed document's small graph wait for, a
+   * second or so on a corpus of six hundred documents. Every page used to ask for the changes as it
+   * opened, which computed it on the way; pages now draw their marks from the kept review alone, so
+   * without this the first of those pages waited for all of it.
    */
   warm(): void {
-    const run = this.review("branch")
-      .then((review) =>
-        "available" in review ? undefined : this.context(review),
-      )
-      .then(
-        () => undefined,
-        () => undefined,
-      );
+    const contexts = this.contextModes();
+    const run = Promise.all(
+      this.keptModes().map((mode) =>
+        this.review(mode)
+          .then((review) =>
+            "available" in review || !contexts.includes(mode)
+              ? undefined
+              : this.context(review),
+          )
+          .then(
+            () => undefined,
+            () => undefined,
+          ),
+      ),
+    );
     this.warming = Promise.all([this.warming, run]).then(() => undefined);
   }
 
@@ -174,12 +209,21 @@ export class ChangeTracker {
 
   /**
    * Called when the watcher on git's `HEAD` and refs saw something move. Each kept review is checked
-   * against git and dropped when it no longer matches, and the work-tree one is computed again where
-   * it was; true when that one is now a different review, which the open pages are then told. A ref
-   * of some other branch moving changes nothing they show, and answers false.
+   * against git and dropped when it no longer matches, and the ones kept ready are computed again
+   * where they were, so the next page draws its tree from them without waiting for git; answers the
+   * comparisons that moved, which the open pages are then told.
+   *
+   * Every comparison is answered for, not only the ones kept ready: another tab may show one this
+   * server keeps nothing of, and it must still hear that its list moved. They move together as git
+   * does - the branch's and the commits' both run from where the branch left its base to `HEAD` or
+   * past it, so either moving moves both, and the uncommitted work's starts at `HEAD`, so it moves
+   * exactly when `HEAD` does. A fetch that moves only the base therefore leaves a page on the
+   * uncommitted work with nothing to redraw. A ref of some other branch moving changes nothing they
+   * show, and answers none.
    */
-  async gitMoved(): Promise<boolean> {
-    const before = this.cached("branch");
+  async gitMoved(): Promise<CompareMode[]> {
+    const modes = this.keptModes();
+    const before = new Map(modes.map((mode) => [mode, this.cached(mode)]));
     // A review still running may have read the base before the move and the head after it. Kept, it
     // would be answered without asking git, since the watcher has already reported the move - for
     // the uncommitted comparison, whose base is `HEAD`, that lists the edits a commit just recorded
@@ -195,8 +239,27 @@ export class ChangeTracker {
         }
       }
     }
-    const after = await this.review("branch").catch(() => undefined);
-    return after !== undefined && after !== before;
+    const moved = new Set<CompareMode>();
+    const after = new Map<CompareMode, ReviewResult | undefined>();
+    for (const mode of modes) {
+      const now = await this.review(mode).catch(() => undefined);
+      after.set(mode, now);
+      if (now !== undefined && now !== before.get(mode)) {
+        moved.add(mode);
+      }
+    }
+    if (moved.has("branch") || moved.has("commits")) {
+      moved.add("branch");
+      moved.add("commits");
+      // Where either side's `HEAD` is unknown, the uncommitted work may have moved too, and a page
+      // told once too often only reloads.
+      const headBefore = headOf(before.get("branch"));
+      const headAfter = headOf(after.get("branch"));
+      if (headBefore === undefined || headBefore !== headAfter) {
+        moved.add("uncommitted");
+      }
+    }
+    return COMPARE_MODES.filter((mode) => moved.has(mode));
   }
 
   /**
@@ -321,6 +384,14 @@ export class ChangeTracker {
     });
     return "available" in review ? review : { ...review, snapshot, mode };
   }
+}
+
+// The commit a review ends at or compares the work tree with, or nothing for a review that could not be
+// made.
+function headOf(review: ReviewResult | undefined): string | undefined {
+  return review === undefined || "available" in review
+    ? undefined
+    : review.set.head;
 }
 
 /**

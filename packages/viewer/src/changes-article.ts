@@ -7,8 +7,8 @@ import {
   BASELINES,
   baselineLabel,
   changesHref,
-  COMPARE_SEGMENTS,
   documentViewHref,
+  switchGroup,
 } from "./change-banner.js";
 import { plural, renderDiff, stats, statusBadge } from "./change-diff.js";
 import {
@@ -69,9 +69,10 @@ export function renderChangesArticle(
   reviewed?: ReviewView,
 ): ElementContent[] {
   const baseline = reviewed?.baseline ?? "base";
+  const controls = renderControls(mode, baseline, reviewed);
   const article: ElementContent[] = [
     h("h1", "Changes"),
-    renderControls(mode, baseline, reviewed),
+    ...(controls === undefined ? [] : [controls]),
   ];
   if ("available" in result) {
     article.push(
@@ -133,44 +134,36 @@ function startName(mode: CompareMode): string {
   return mode === "uncommitted" ? "the last commit" : "the base branch";
 }
 
-// What to compare: the whole branch, its commits only or the uncommitted work alone, and - with
-// review marks - what the review starts from or the reader's last review.
+// With review marks, what the review starts from or the reader's last review, captioned as the same
+// switch is above a document. Which comparison is picked above the tree, for every page at once: the
+// tree's letters and the header's count are this page's list, so a switch of its own here would be a
+// second control for one choice.
 function renderControls(
   mode: CompareMode,
   baseline: Baseline,
   reviewed: ReviewView | undefined,
-): Element {
+): Element | undefined {
+  if (reviewed === undefined) {
+    return undefined;
+  }
   return h("div.changes-controls", [
-    h(
-      "nav.changes-mode.segmented.is-even",
-      { ariaLabel: "Compare" },
-      COMPARE_SEGMENTS.map(([value, label]) =>
-        h(
-          "a.segment",
-          {
-            href: changesHref(value, baseline),
-            ariaCurrent: value === mode ? "page" : undefined,
-          },
-          label,
+    switchGroup(
+      "From",
+      h(
+        "nav.changes-since.segmented.is-compact.is-even",
+        { ariaLabel: "From" },
+        BASELINES.map(([value]) =>
+          h(
+            "a.segment",
+            {
+              href: changesHref(mode, value),
+              ariaCurrent: value === baseline ? "page" : undefined,
+            },
+            baselineLabel(value, mode),
+          ),
         ),
       ),
     ),
-    reviewed === undefined
-      ? undefined
-      : h(
-          "nav.changes-since.segmented.is-even",
-          { ariaLabel: "From" },
-          BASELINES.map(([value]) =>
-            h(
-              "a.segment",
-              {
-                href: changesHref(mode, value),
-                ariaCurrent: value === baseline ? "page" : undefined,
-              },
-              baselineLabel(value, mode),
-            ),
-          ),
-        ),
   ]);
 }
 

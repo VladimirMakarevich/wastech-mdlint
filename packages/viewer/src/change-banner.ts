@@ -39,10 +39,11 @@ const DIFF_VIEWS: readonly (readonly [DiffView, string])[] = [
 ];
 
 /**
- * The comparisons the Changes page offers, by their captions. The whole branch is the default and
- * comes first; each of the other two leaves part of it out - the work not committed yet, or
- * everything already committed. One list for both switches, so a comparison never reads as one word
- * on the Changes page and another above a document.
+ * The comparisons the switch above the tree offers, by their captions. The whole branch is the
+ * default and comes first; each of the other two leaves part of it out - the work not committed yet,
+ * or everything already committed. One list wherever a comparison is named by its caption - the
+ * switch, the dashboard's column - so a comparison never reads as one word in one place and another
+ * elsewhere.
  */
 export const COMPARE_SEGMENTS: readonly (readonly [CompareMode, string])[] = [
   ["branch", "Branch"],
@@ -55,7 +56,8 @@ export const COMPARE_SEGMENTS: readonly (readonly [CompareMode, string])[] = [
  * those very lines, so it shows only a comparison that ends at the file on disk: the whole branch, or
  * the uncommitted work. Commits only ends at the last commit, whose lines are not the ones on screen
  * once the file has uncommitted edits - its marks would land on the wrong blocks - so that
- * comparison stays on the Changes page, where a card shows its diff on its own.
+ * comparison stays on the Changes page, where a card shows its diff on its own, and the line above
+ * the document says that it shows the whole branch instead.
  */
 export type DocumentCompare = Exclude<CompareMode, "commits">;
 
@@ -91,6 +93,10 @@ export type BannerChanges = {
   // place of a claim that the document has no uncommitted changes.
   problem?: string;
   marked: { review: DocumentReview; compare: CompareMode };
+  // On commits only, set where that list has no card for the document - one only the uncommitted
+  // work changed - so the way back leads to the whole branch's list, which has it, rather than to a
+  // list it is missing from.
+  outsideCommits?: true;
 };
 
 export const BASELINES: readonly (readonly [Baseline, string])[] = [
@@ -120,11 +126,15 @@ const NOTHING_REVIEWED =
 /**
  * The line above a changed document's text, on two rows. The first says what changed and holds what
  * acts on the document - the "Viewed" mark and the way to its card on the Changes page. The second
- * holds the three choices of how to show it, each under its own caption: which comparison, from
- * which baseline, in which view. Captioned because three rows of segments with nothing beside them
- * read as one control, and which choice did what had to be learned by clicking. Rows of their own
- * because on one wrapping line the controls broke wherever the width ran out, a different place on
- * every document, and the switches landed in a ragged second row.
+ * holds the choices of how to show it, each under its own caption: from which baseline, in which
+ * view. Captioned because rows of segments with nothing beside them read as one control, and which
+ * choice did what had to be learned by clicking. Rows of their own because on one wrapping line the
+ * controls broke wherever the width ran out, a different place on every document, and the switches
+ * landed in a ragged second row.
+ *
+ * Which comparison is not among them: it is picked above the tree, for every page at once, since
+ * the tree's letters, the header's count and the Changes page follow it too. Drawn here, it looked
+ * like a choice about this one document while it changed what every other page showed.
  *
  * Rendered with the page, from the review the page was marked with, so it is there without script
  * and nothing below it moves once the page has loaded. Every switch is a row of links, which work
@@ -135,28 +145,39 @@ const NOTHING_REVIEWED =
  * therefore not part of it: opened inside a pinned line, their list would cover the text it was
  * meant to sit above. The page renders them below the line instead, as it does for any document.
  *
- * `compare` is the comparison the page was asked for - named in its address, or the one the reader
- * chose last - kept in every link the line draws but the switch's own, so the way back to the
- * Changes page returns to the list the reader was working through - also from commits only, which
- * this page shows as the whole branch. Every link names all three choices as the page shows them,
- * so none of them picks up a choice another tab has made the remembered one since.
+ * `shown.compare` is the comparison the page was asked for - named in its address, or the one the
+ * reader chose last - kept in every link the line draws, so the way back to the Changes page returns
+ * to the list the reader was working through - also from commits only, which this page shows as the
+ * whole branch. Every link names all three choices as the page shows them, so none of them picks up
+ * a choice another tab has made the remembered one since, and keeps blame where the page shows it
+ * (`shown.blame`), since a switch of view is no reason to take it away.
  */
 export function renderChangeBanner(
   changes: BannerChanges,
-  view: DiffView,
-  compare: CompareMode,
+  shown: { view: DiffView; compare: CompareMode; blame?: boolean },
   reviewed?: BannerReview,
 ): Element {
+  const { view, compare, blame = false } = shown;
   const baseline = shownBaseline(reviewed);
   const { review } = changes;
   // The Changes page's list to go back to: the comparison's own, or - for a document it does not
   // list, one with no uncommitted changes - the list the document's mark was made from, which has its
   // card to land on.
-  const listed = review === undefined ? changes.marked.compare : compare;
+  let listed = review === undefined ? changes.marked.compare : compare;
+  if (listed === "commits" && changes.outsideCommits === true) {
+    listed = "branch";
+  }
   return h("div.changes-banner", [
     h("div.changes-banner-status", [
       review === undefined ? undefined : statusBadge(review.status),
       h("span.changes-banner-text", bannerText(changes, reviewed, baseline)),
+      compare === "commits"
+        ? h(
+            "span.changes-banner-note",
+            { title: COMMITS_ON_A_PAGE },
+            "Whole branch shown",
+          )
+        : undefined,
       reviewChip(reviewed?.mark),
       h("span.changes-banner-actions", [
         reviewed === undefined
@@ -175,45 +196,35 @@ export function renderChangeBanner(
         ),
       ]),
     ]),
-    bannerControls(changes, { view, baseline, compare }, reviewed),
+    bannerControls(changes, { view, baseline, compare }, reviewed, blame),
   ]);
 }
 
-// The second row: the three switches, each leading to this page with its own choice changed and the
-// other two named as the page shows them.
+// Why a document's page shows the whole branch on commits only, for the note that says so.
+const COMMITS_ON_A_PAGE =
+  "Commits only compares up to the last commit, and this page shows the file on disk with its uncommitted edits, so it marks the whole branch's changes. The Changes page shows the commits' own diff.";
+
+// The second row: the switches, each leading to this page with its own choice changed and the
+// others named as the page shows them.
 function bannerControls(
   changes: BannerChanges,
   shown: ViewChoices,
   reviewed: BannerReview | undefined,
+  blame: boolean,
 ): Element {
   const page = documentHref(changes.marked.review.path);
   const segment = (label: string, href: string, current: boolean) =>
     h("a.segment", { href, ariaCurrent: current ? "page" : undefined }, label);
   return h("div.changes-banner-controls", [
-    bannerGroup(
-      "Compare",
-      h(
-        "nav.changes-compare.segmented.is-compact.is-even",
-        { ariaLabel: "Compare" },
-        COMPARE_SEGMENTS.filter(([value]) => value !== "commits").map(
-          ([value, label]) =>
-            segment(
-              label,
-              documentViewHref(page, { ...shown, compare: value }),
-              value === changes.compare,
-            ),
-        ),
-      ),
-    ),
     reviewed === undefined
       ? undefined
-      : bannerGroup(
+      : switchGroup(
           "From",
           baselineSwitch(shown.baseline, reviewed, changes.compare, (value) =>
-            documentViewHref(page, { ...shown, baseline: value }),
+            documentViewHref(page, { ...shown, baseline: value }, blame),
           ),
         ),
-    bannerGroup(
+    switchGroup(
       "Show",
       h(
         "nav.changes-view.segmented.is-compact.is-even",
@@ -221,7 +232,7 @@ function bannerControls(
         DIFF_VIEWS.map(([value, label]) =>
           segment(
             label,
-            documentViewHref(page, { ...shown, view: value }),
+            documentViewHref(page, { ...shown, view: value }, blame),
             value === shown.view,
           ),
         ),
@@ -230,11 +241,14 @@ function bannerControls(
   ]);
 }
 
-// A switch with its caption before it. The switch's own label is the same word, so the caption is
-// hidden from assistive technology, which would otherwise read it twice.
-function bannerGroup(caption: string, control: Element): Element {
-  return h("div.changes-banner-group", [
-    h("span.changes-banner-caption", { ariaHidden: "true" }, caption),
+/**
+ * A switch with its caption before it, wherever a page draws one - above a document, on the Changes
+ * page, above the tree - so every switch reads the same way. The switch's own label is the same word,
+ * so the caption is hidden from assistive technology, which would otherwise read it twice.
+ */
+export function switchGroup(caption: string, control: Element): Element {
+  return h("div.switch-group", [
+    h("span.switch-caption", { ariaHidden: "true" }, caption),
     control,
   ]);
 }
@@ -339,7 +353,7 @@ export type ViewChoices = {
 
 /**
  * A document's address naming the choices given, and leaving the rest to the reader's last ones,
- * which the server reads where an address names none.
+ * which the server reads where an address names none - with blame where `blame` is set.
  *
  * Every link a page draws to the same or another document from its switches names all three, as
  * the page shows them: left out, a choice would be whatever was remembered last - in another tab
@@ -351,6 +365,7 @@ export type ViewChoices = {
 export function documentViewHref(
   page: string,
   { view, baseline, compare }: Partial<ViewChoices>,
+  blame = false,
 ): string {
   const params = new URLSearchParams();
   if (view !== undefined) {
@@ -362,6 +377,9 @@ export function documentViewHref(
   if (compare !== undefined) {
     params.set("compare", compare);
   }
+  if (blame) {
+    params.set("blame", "1");
+  }
   const query = params.toString();
   return query === "" ? page : `${page}?${query}`;
 }
@@ -372,12 +390,16 @@ export function changesHref(mode: CompareMode, baseline: Baseline): string {
 }
 
 /**
- * Where the tree's row for a document the branch deleted leads: its card on the Changes page, since
- * a deleted document has no page of its own. The comparison is named as the whole branch's, because
- * the tree's letters always show the whole branch and a deletion already committed has a card in no
- * other comparison - left to the reader's last choice, Uncommitted would open on a page without it. The baseline is left to that choice, as every other link from the tree leaves the document's
- * choices; an address that names a choice does not change the remembered one.
+ * Where the tree's row for a deleted document leads: its card on the Changes page, since a deleted
+ * document has no page of its own. The comparison is named as the one the tree's letters show, where
+ * the deletion has its card: left to the reader's last choice - changed in another tab since - the
+ * page could open on a list without it. The baseline is left to that choice, as every other link from
+ * the tree leaves the document's choices; an address that names a choice does not change the
+ * remembered one.
  */
-export function deletedDocumentHref(relPath: string): string {
-  return `/changes?${new URLSearchParams({ compare: "branch" }).toString()}#${changeCardId(relPath)}`;
+export function deletedDocumentHref(
+  relPath: string,
+  compare: CompareMode,
+): string {
+  return `/changes?${new URLSearchParams({ compare }).toString()}#${changeCardId(relPath)}`;
 }

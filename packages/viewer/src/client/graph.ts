@@ -49,6 +49,10 @@ export function initGraph(): void {
   if (canvas.dataset.changes === "1") {
     params.set("changes", "1");
   }
+  // The comparison the page shows: the JSON compares only what its address names.
+  if (canvas.dataset.compare !== undefined) {
+    params.set("compare", canvas.dataset.compare);
+  }
   void draw(canvas, `/api/graph?${params.toString()}`, "page");
 }
 
