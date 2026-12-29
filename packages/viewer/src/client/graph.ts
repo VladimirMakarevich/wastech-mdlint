@@ -12,6 +12,8 @@ import {
 } from "./graph-layout.js";
 import { onServerEvent, reloadKeepingScroll } from "./live-reload.js";
 import { onThemeChange } from "./theme-toggle.js";
+import { rememberChoices } from "./view-memory.js";
+import { scopeChoices } from "./view-memory-model.js";
 
 // The link graph, drawn in two places from the same code: the graph page, where the server renders
 // the folder picker and a list of the documents in view, and a small graph beside each document of
@@ -41,6 +43,21 @@ export function initGraph(): void {
       });
     }
     form.querySelector("button")?.setAttribute("hidden", "");
+    // The folder is one choice with the dashboard's, and the changes box one with the tree's changed
+    // switch and the dashboard's filter; remembered as the form is sent, the page it asks for is
+    // drawn with them, and so is the next dashboard or tree.
+    form.addEventListener("submit", () => {
+      const sent = new URLSearchParams();
+      for (const [key, value] of new FormData(form)) {
+        if (typeof value === "string") {
+          sent.append(key, value);
+        }
+      }
+      const changesBox = form.querySelector('input[name="changes"]') !== null;
+      rememberChoices(
+        ...scopeChoices(sent, changesBox ? "changes" : undefined),
+      );
+    });
   }
   const params = new URLSearchParams({ folder: canvas.dataset.folder ?? "" });
   if (canvas.dataset.focus !== undefined) {

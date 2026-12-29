@@ -113,12 +113,20 @@ export type PageParams = {
   // editor, above the file - so it is not drawn before its script has run. Drawn first, the page
   // showed without that part and then pushed everything below it down when the script added it.
   scriptFirst?: boolean;
+  // Set by the pages that show a document's text - a document, a linked file shown as text, and the
+  // Changes page's diffs of documents - which are what the display settings' text, layout, margin and
+  // code groups are for. Every other page - the graph, the dashboard, the config page, search, a
+  // folder's listing - keeps the stylesheet's own column: the settings were made for reading, and
+  // restyling a table or a form with them, which then had to undo the width again, read as a setting
+  // for documents that changed every page.
+  reading?: boolean;
   // On the pages with the comparison, baseline and view switches - the Changes page and a changed
   // document's - the choices the page was asked for, as an address query. The page script writes any
   // the address left out into it, so a reload and `n`/`p` keep showing this page's choices rather
   // than whatever another tab has made the remembered ones since.
   viewChoices?: string;
-  // The cookie those choices are remembered in, which the page script names from this.
+  // The cookie the reader's choices are remembered in, which the page scripts name from this: the
+  // comparison and its switches, the graph's and the dashboard's folder, and the changed-only filter.
   viewCookie?: string;
 };
 
@@ -207,21 +215,25 @@ export function renderPage(params: PageParams): string {
           renderTopbar(params),
           h("div.layout", [
             renderSidebar(params),
-            h("main.content", { id: CONTENT_ID }, [
-              h(
-                `article.markdown-body${params.blameToggle?.on === true ? ".has-blame" : ""}`,
-                [
-                  params.findingsPanel,
-                  params.changeBanner,
-                  params.historyLine,
-                  renderFrontmatter(
-                    params.frontmatter ?? null,
-                    params.frontmatterChange,
-                  ),
-                  ...params.article,
-                ],
-              ),
-            ]),
+            h(
+              `main.content${params.reading === true ? ".is-reading" : ""}`,
+              { id: CONTENT_ID },
+              [
+                h(
+                  `article.markdown-body${params.blameToggle?.on === true ? ".has-blame" : ""}`,
+                  [
+                    params.findingsPanel,
+                    params.changeBanner,
+                    params.historyLine,
+                    renderFrontmatter(
+                      params.frontmatter ?? null,
+                      params.frontmatterChange,
+                    ),
+                    ...params.article,
+                  ],
+                ),
+              ],
+            ),
             renderRail(params),
           ]),
           h("div", { id: END_ID, hidden: true }),
@@ -258,8 +270,9 @@ function renderHead(params: PageParams): Element {
     params.viewChoices === undefined
       ? undefined
       : h("meta", { name: "wastech-view", content: params.viewChoices }),
-    // Every page with the comparison's switch remembers it, so the cookie's name is on every one.
-    params.compare === undefined || params.viewCookie === undefined
+    // On every page, git work tree or not: the folder the graph and the dashboard share is remembered
+    // without one, and the tree's changed switch reads the cookie before the tree is painted.
+    params.viewCookie === undefined
       ? undefined
       : h("meta", { name: "wastech-view-cookie", content: params.viewCookie }),
     // What the page's scripts ask the server for when they redraw its marks, so a redrawn count or

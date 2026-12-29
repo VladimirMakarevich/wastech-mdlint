@@ -10,12 +10,15 @@ import {
   cookieText,
   readRemembered,
   rememberChoice,
+  rememberedChanged,
+  scopeChoices,
   withPageChoices,
 } from "../src/client/view-memory-model.js";
 import {
   rememberedView,
   shownCompare,
   viewCookieName,
+  withRememberedScope,
   withRememberedView,
 } from "../src/view-memory.js";
 
@@ -145,6 +148,109 @@ describe("the remembered switch choices", () => {
     expect(shownCompare(remembered, params(""), viewCookieName("/other"))).toBe(
       "branch",
     );
+  });
+});
+
+describe("the folder and the changed-only choice the graph and the dashboard share", () => {
+  const name = viewCookieName("/repo");
+  const withCookie = (choices: string) =>
+    ({
+      headers: { cookie: `${name}=${encodeURIComponent(choices)}` },
+    }) as unknown as IncomingMessage;
+  const anyFolder = { changesParam: "changed", accepts: () => true } as const;
+
+  // One form makes several choices at once - the graph's picker and its changes box - and a folder is
+  // any text, while `changed` takes only its two values.
+  it("remembers several choices at once, the folder as written", () => {
+    expect(
+      rememberChoice(
+        params("compare=uncommitted&changed=1&folder=old"),
+        ["folder", "docs/api"],
+        ["changed", "0"],
+      ).toString(),
+    ).toBe("compare=uncommitted&folder=docs%2Fapi&changed=0");
+    expect(
+      rememberChoice(params("changed=yes"), ["folder", ""]).toString(),
+    ).toBe("folder=");
+    expect(rememberedChanged(params("changed=1"))).toBe(true);
+    expect(rememberedChanged(params("changed=0"))).toBe(false);
+  });
+
+  // The scripts build addresses that leave an empty field out, so a folder the address does not name
+  // is "All documents", and an unticked box is off - both choices, not choices left open. Outside a
+  // git work tree there is no changed filter, and only the folder is a choice.
+  it("reads a page's whole scope from the address its script asks for", () => {
+    expect(scopeChoices(params("folder=docs&changed=1"), "changed")).toEqual([
+      ["folder", "docs"],
+      ["changed", "1"],
+    ]);
+    expect(scopeChoices(params("focus=a.md"), "changes")).toEqual([
+      ["folder", ""],
+      ["changed", "0"],
+    ]);
+    expect(scopeChoices(params("folder=docs&changes=1"), undefined)).toEqual([
+      ["folder", "docs"],
+    ]);
+  });
+
+  it("fills in the folder and the filter only where the address leaves them out", () => {
+    const request = withCookie("folder=docs&changed=1&compare=commits");
+    expect(
+      withRememberedScope(request, params("sort=path"), name, {
+        changesParam: "changes",
+        accepts: () => true,
+      }).toString(),
+    ).toBe("sort=path&folder=docs&changes=1");
+    // `folder=` is the reader asking for every document, and wins like any other value.
+    expect(
+      withRememberedScope(
+        request,
+        params("folder=&changed=1"),
+        name,
+        anyFolder,
+      ).toString(),
+    ).toBe("folder=&changed=1");
+    // A filter the reader turned off is remembered as off, and adds nothing.
+    expect(
+      withRememberedScope(
+        withCookie("changed=0"),
+        params(""),
+        name,
+        anyFolder,
+      ).toString(),
+    ).toBe("");
+  });
+
+  // A remembered folder deleted since, or one leaving out the document the graph focuses, is no
+  // choice; nor is the filter where there are no changes to keep to.
+  it("drops a remembered choice the page cannot show", () => {
+    const request = withCookie("folder=gone&changed=1");
+    expect(
+      withRememberedScope(request, params(""), name, {
+        changesParam: undefined,
+        accepts: (folder) => folder !== "gone",
+      }).toString(),
+    ).toBe("");
+    expect(
+      withRememberedScope(
+        { headers: {} } as unknown as IncomingMessage,
+        params("rule=REF-001"),
+        name,
+        anyFolder,
+      ).toString(),
+    ).toBe("rule=REF-001");
+  });
+
+  // The Changes page and a document read only the comparison and its switches from the same cookie,
+  // never the dashboard's folder or filter, which mean nothing there.
+  it("keeps the folder and the filter off the pages they do not narrow", () => {
+    expect(
+      withRememberedView(
+        withCookie("folder=docs&changed=1&diff=off"),
+        params(""),
+        name,
+      ).toString(),
+    ).toBe("diff=off");
   });
 });
 

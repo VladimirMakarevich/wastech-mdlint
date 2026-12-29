@@ -161,7 +161,9 @@ describe("pages", () => {
   it("gives the viewer's own elements ids no heading slug can have", async () => {
     const { body } = await get("/doc/README.md");
     expect(body).toContain('<a class="skip-link" href="#viewer.content">');
-    expect(body).toContain('<main class="content" id="viewer.content">');
+    expect(body).toContain(
+      '<main class="content is-reading" id="viewer.content">',
+    );
     expect(body).not.toContain('id="content"');
   });
 

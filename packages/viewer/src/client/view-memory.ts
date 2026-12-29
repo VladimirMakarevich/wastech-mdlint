@@ -6,17 +6,44 @@ import {
   withPageChoices,
 } from "./view-memory-model.js";
 
-// Remembers the switches' choices, so the next page opens as the reader left the last one. On every
-// page in a git work tree, which has the comparison's switch above its tree and names the cookie, as
-// the server names it after the repository.
+// Remembers the reader's choices, so the next page opens as the reader left the last one. Every page
+// names the cookie, as the server names it after the repository: the folder the graph and the
+// dashboard narrow to is a choice outside a git work tree too.
 //
 // A choice is remembered when the reader clicks a switch, and only that switch's choice: a page
 // opened from a bookmark or a shared link shows what its address names without making it the
 // reader's choice for every document after it.
 
+const meta = (name: string): string | undefined =>
+  document.querySelector<HTMLMetaElement>(`meta[name="${name}"]`)?.content;
+
+/**
+ * Remember choices the reader just made somewhere other than a switch's segment: the graph's and the
+ * dashboard's folder, and the changed-only filter wherever it is set. Written at once, so a page asked
+ * for right after - the graph's form submitting, the dashboard fetching its rows - is asked for with
+ * the cookie already holding them.
+ */
+export function rememberChoices(
+  ...choices: (readonly [string, string])[]
+): void {
+  const cookie = meta("wastech-view-cookie");
+  if (cookie !== undefined) {
+    document.cookie = cookieText(
+      cookie,
+      rememberChoice(readRemembered(document.cookie, cookie), ...choices),
+    );
+  }
+}
+
+/** The choices remembered for this repository; none on a page that names no cookie. */
+export function rememberedChoices(): URLSearchParams {
+  const cookie = meta("wastech-view-cookie");
+  return cookie === undefined
+    ? new URLSearchParams()
+    : readRemembered(document.cookie, cookie);
+}
+
 export function initViewMemory(): void {
-  const meta = (name: string) =>
-    document.querySelector<HTMLMetaElement>(`meta[name="${name}"]`)?.content;
   const cookie = meta("wastech-view-cookie");
   if (cookie === undefined) {
     return;

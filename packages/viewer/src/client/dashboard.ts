@@ -1,6 +1,8 @@
 import { DashboardRequests } from "./dashboard-requests.js";
 import { onComparisonMoved, onServerEvent } from "./live-reload.js";
 import { initPromptButtons } from "./prompts.js";
+import { rememberChoices } from "./view-memory.js";
+import { scopeChoices } from "./view-memory-model.js";
 
 // Filters and sorts the dashboard as the reader types, without reloading. It does not filter on its
 // own: on every change it asks the server for the same page the form would open and swaps in that
@@ -32,7 +34,11 @@ export function initDashboard(): void {
   let controller: AbortController | undefined;
   const requests = new DashboardRequests(location.pathname + location.search);
 
-  async function show(address: string): Promise<void> {
+  async function show(address: string, chosen: boolean): Promise<void> {
+    // Not on a refresh after a save, which the reader did not choose.
+    if (chosen) {
+      rememberScope(address, form!);
+    }
     requests.asked(address);
     controller?.abort();
     const current = new AbortController();
@@ -51,17 +57,17 @@ export function initDashboard(): void {
 
   const formAddress = (): string => dashboardAddress(form);
 
-  function schedule(address: () => string): void {
+  function schedule(address: () => string, chosen = true): void {
     window.clearTimeout(timer);
     requests.delayed();
     timer = window.setTimeout(() => {
-      void show(address());
+      void show(address(), chosen);
     }, DELAY_MS);
   }
 
   function showNow(address: string): void {
     window.clearTimeout(timer);
-    void show(address);
+    void show(address, true);
   }
 
   form.addEventListener("input", () => {
@@ -92,12 +98,30 @@ export function initDashboard(): void {
   const refresh = () => {
     const address = requests.refreshAddress();
     if (address !== undefined) {
-      schedule(() => address);
+      schedule(() => address, false);
     }
   };
   onServerEvent("diagnostics", refresh);
   onServerEvent("change", refresh);
   onComparisonMoved(refresh);
+}
+
+// The folder is one choice with the graph's, and the changed filter one with the tree's switch and
+// the graph's rings. Remembered before the rows are asked for: the server fills in an address that
+// leaves the folder out from what is remembered, and an address this script builds leaves it out for
+// "All documents". The changed filter is drawn only where there are changes to keep to; without it
+// the folder is the only choice the dashboard shares.
+function rememberScope(address: string, form: HTMLFormElement): void {
+  const changedFilter =
+    form.querySelector('input[name="changed"]') === null
+      ? undefined
+      : "changed";
+  rememberChoices(
+    ...scopeChoices(
+      new URL(address, location.href).searchParams,
+      changedFilter,
+    ),
+  );
 }
 
 // Puts a dashboard page's results, summary and sort fields in place of the ones on screen; `false`
