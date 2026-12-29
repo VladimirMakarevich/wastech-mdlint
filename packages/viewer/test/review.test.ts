@@ -516,6 +516,13 @@ describe.skipIf(!hasGit)("review marks (requires git on PATH)", () => {
   // document under its new name alone. Its marks under the old name must still count there, or one
   // document reads as not reviewed in one comparison and as changed since review in the other - and
   // a reset from there must forget them too, as the branch's own reset does.
+  //
+  // Given the time two viewers take, as the other tests here that start two are. The test builds
+  // its own three-commit repository and starts a viewer on each side of the rename, and each viewer
+  // works its reviews out ahead of the pages: about seventy git processes, one after another, and
+  // core reads git's config before each of its own. A process costs a few milliseconds on Linux and
+  // tens on Windows, where the test takes about three seconds on a quiet CI runner and went past
+  // the five-second default on a busy one.
   it("finds and resets a renamed document's marks from the uncommitted comparison", async () => {
     const own = await makeRepo();
     const lines = (edits: Record<number, string>) =>
@@ -571,7 +578,7 @@ describe.skipIf(!hasGit)("review marks (requires git on PATH)", () => {
     });
     expect(reset.status).toBe(200);
     expect(await statuses(target)).toEqual({ "docs/b.md": "unreviewed" });
-  });
+  }, 30_000);
 
   it("refuses a mark from another origin, without the page's token, or not sent as JSON", async () => {
     const dir = await stateDir();
