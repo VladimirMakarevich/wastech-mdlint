@@ -1,5 +1,5 @@
-// What the reader can change about how the viewer looks: the accent color and fonts of the whole
-// site, and the article's own fonts, sizes, spacing, width and margins. Pure - no DOM, no storage - so the rules that turn a stored or typed value
+// What the reader can change about how the viewer looks: the accent color and fonts of every page,
+// and the fonts, sizes, spacing, width and margins of a document's text. Pure - no DOM, no storage - so the rules that turn a stored or typed value
 // into CSS are tested on their own, and the panel in `display-settings.ts` only wires inputs to them.
 //
 // Every setting becomes one `--reader-*` custom property on <html>, and the stylesheet reads each one
@@ -319,6 +319,18 @@ export function allVariables(
 }
 
 const DEFAULT_VARIABLES = allVariables(DEFAULT_SETTINGS);
+
+/**
+ * The properties that style every page: the accent and the interface's fonts. Every other property
+ * styles a document's text, and the stylesheet resets those to their defaults on the pages that show
+ * none - the graph, the dashboard, the config page, search and a folder's listing - so a reader who
+ * widened the text or enlarged its margins does not find a table or a form restyled with them.
+ */
+export const SITE_VARIABLES: readonly string[] = [
+  "--reader-accent",
+  "--reader-site-font",
+  "--reader-site-mono",
+];
 
 /** Only the custom properties whose value differs from the stylesheet's default. */
 export function changedVariables(

@@ -10,6 +10,7 @@ import { dashboardChanges, graphChanges } from "./branch-changes.js";
 import type { CompareMode } from "./changes.js";
 import {
   buildDashboard,
+  DASHBOARD_SELECTION,
   dashboardCsv,
   parseDashboardQuery,
   type DashboardSource,
@@ -28,7 +29,7 @@ import { renderFindingsPanel } from "./findings-panel.js";
 import { renderFolderArticle } from "./folder-page.js";
 import { findingPrompts } from "./prompts.js";
 import { compareOf, reviewWithContext } from "./review-queries.js";
-import { shownCompare } from "./view-memory.js";
+import { shownCompare, withRememberedScope } from "./view-memory.js";
 import { pageHeaders } from "./security.js";
 import type { ViewerContext } from "./viewer-context.js";
 
@@ -177,8 +178,12 @@ export class CorpusRoutes {
   async sendGraphPage(
     request: IncomingMessage,
     response: ServerResponse,
-    params: URLSearchParams,
+    address: URLSearchParams,
   ): Promise<void> {
+    const params = this.graphScope(request, address);
+    if (redirectedToScope(response, "/graph", address, params)) {
+      return;
+    }
     const graphRequest = this.parseGraphRequest(params);
     if (graphRequest === undefined) {
       await this.ctx.sendNotFound(request, response, GRAPH_NOT_FOUND);
@@ -215,6 +220,26 @@ export class CorpusRoutes {
       ),
       request.method === "HEAD",
     );
+  }
+
+  // The graph page's address with the folder and the changed-only choice the reader last made on the
+  // graph or the dashboard, where the address names neither. A remembered folder that leaves out the
+  // document the address focuses is not used: opened from a document, the graph would show that
+  // document as outside the view.
+  private graphScope(
+    request: IncomingMessage,
+    address: URLSearchParams,
+  ): URLSearchParams {
+    const folders = graphFolders(this.ctx.corpus.documents.keys());
+    const focus = address.get("focus") ?? "";
+    return withRememberedScope(request, address, this.ctx.viewCookie, {
+      selection: ["folder", "changes"],
+      changesParam: this.ctx.changes === undefined ? undefined : "changes",
+      accepts: (folder) =>
+        folder === "" ||
+        (folders.includes(folder) &&
+          (focus === "" || focus.startsWith(`${folder}/`))),
+    });
   }
 
   async sendGraphData(
@@ -304,11 +329,23 @@ export class CorpusRoutes {
   async sendDashboardPage(
     request: IncomingMessage,
     response: ServerResponse,
-    params: URLSearchParams,
+    address: URLSearchParams,
   ): Promise<void> {
     const source = await this.dashboardSource(
-      this.pageCompare(request, params),
+      this.pageCompare(request, address),
     );
+    // The folder and the changed-only filter the reader last chose here or on the graph, where the
+    // address names none of the dashboard's filters, so the two pages narrow to one folder and the filter follows the tree's
+    // changed switch. Only a folder of the corpus, and the filter only where there are changes to
+    // keep to, so a remembered choice never turns into the 400 a mistyped address gets.
+    const params = withRememberedScope(request, address, this.ctx.viewCookie, {
+      selection: DASHBOARD_SELECTION,
+      changesParam: source.changes === undefined ? undefined : "changed",
+      accepts: (folder) => folder === "" || source.folders.includes(folder),
+    });
+    if (redirectedToScope(response, "/dashboard", address, params)) {
+      return;
+    }
     const read = parseDashboardQuery(params, source);
     // The page's own comparison goes into every address it draws, though its own address may have
     // left it to the reader's last choice: a download or a sort is then the selection on screen.
@@ -457,4 +494,26 @@ function markTerms(text: string, terms: readonly string[]): ElementContent[] {
     .map((part, index) =>
       index % 2 === 0 ? { type: "text", value: part } : h("mark", part),
     );
+}
+
+// Sends the reader on to `completed` when it adds the remembered folder or filter to the address
+// asked for, so the page that shows them names them: a reload, Back and a copied link then keep
+// showing what is on screen, whatever another tab remembers since. `false` when nothing was added.
+// The completed address names part of the page's selection, so it is never completed again.
+function redirectedToScope(
+  response: ServerResponse,
+  path: string,
+  address: URLSearchParams,
+  completed: URLSearchParams,
+): boolean {
+  if (completed.toString() === address.toString()) {
+    return false;
+  }
+  response
+    .writeHead(302, {
+      ...pageHeaders(),
+      Location: `${path}?${completed.toString()}`,
+    })
+    .end();
+  return true;
 }

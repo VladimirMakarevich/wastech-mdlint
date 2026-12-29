@@ -14,6 +14,12 @@ import {
   type ChangeLetter,
   type ReviewStatus,
 } from "./tree-marks.js";
+import {
+  onChangedChoice,
+  rememberChoices,
+  rememberedChoices,
+} from "./view-memory.js";
+import { rememberedChanged } from "./view-memory-model.js";
 
 // The changes of the comparison the page shows - picked above the tree - wherever a reader is: a count
 // on the header's Changes section, and a letter beside each changed file in the tree with a switch to
@@ -44,8 +50,9 @@ type Changes =
     }
   | { status: "unavailable"; message: string };
 
-// Remembered for this address, like the findings switch.
-const FILTER_KEY = "wastech-mdlint-viewer:tree-changed-only";
+// Remembered for this address, like the findings switch. The changed switch is not: it is one choice
+// with the dashboard's changed filter and the graph's rings, kept with the comparison in the
+// repository's cookie, which the server reads for those two pages.
 const UNREVIEWED_KEY = "wastech-mdlint-viewer:tree-unreviewed-only";
 // Set, for this tab, by a page that reloads to show the review's deletions, and read once by the page
 // that replaces it.
@@ -242,19 +249,44 @@ function unreviewedInput(): HTMLInputElement | null {
 }
 
 function initFilter(): void {
-  const switches: [HTMLInputElement | null, string][] = [
-    [filterInput(), FILTER_KEY],
-    [unreviewedInput(), UNREVIEWED_KEY],
+  const switches: [
+    HTMLInputElement | null,
+    () => boolean,
+    (on: boolean) => void,
+  ][] = [
+    [
+      filterInput(),
+      () => rememberedChanged(rememberedChoices()),
+      (on) => {
+        rememberChoices(["changed", on ? "1" : "0"]);
+      },
+    ],
+    [
+      unreviewedInput(),
+      () => readStored(UNREVIEWED_KEY) === "1",
+      (on) => {
+        writeStored(UNREVIEWED_KEY, on ? "1" : "0");
+      },
+    ],
   ];
-  for (const [input, key] of switches) {
+  // The dashboard's changed filter and the graph's box on this page are the same choice; when either
+  // makes it, the tree follows at once.
+  onChangedChoice((on) => {
+    const input = filterInput();
+    if (input !== null && input.checked !== on) {
+      input.checked = on;
+      applyFilter();
+    }
+  });
+  for (const [input, read, write] of switches) {
     const label = input?.closest<HTMLElement>(".tree-filter");
     if (input === null || label === null || label === undefined) {
       continue;
     }
     label.hidden = false;
-    input.checked = readStored(key) === "1";
+    input.checked = read();
     input.addEventListener("change", () => {
-      writeStored(key, input.checked ? "1" : "0");
+      write(input.checked);
       applyFilter();
     });
   }

@@ -1397,6 +1397,32 @@ a:hover {
     var(--reader-pad-bottom, 96px) var(--reader-pad-left, 48px);
 }
 
+/* The settings for a document's text apply only on the pages that show one, marked `.is-reading` by
+   the server: a document, a linked file shown as text, and the Changes page. Everywhere else - the
+   graph, the dashboard, the config page, search, a folder's listing - each of those properties is
+   reset to the guaranteed-invalid `initial`, so every `var()` that reads it takes the default written
+   as its fallback, and the page keeps the stylesheet's own column whatever the reader chose for
+   reading. The accent and the interface fonts are not listed: they are settings for every page.
+   (`display-settings-model.ts` names those as `SITE_VARIABLES`; a test holds this list equal to
+   every other property it makes.) */
+.content:not(.is-reading) {
+  --reader-font: initial;
+  --reader-code-font: initial;
+  --reader-font-size: initial;
+  --reader-line-height: initial;
+  --reader-letter-spacing: initial;
+  --reader-width: initial;
+  --reader-block-gap: initial;
+  --reader-code-scale: initial;
+  --reader-align: initial;
+  --reader-hyphens: initial;
+  --reader-pad-top: initial;
+  --reader-pad-right: initial;
+  --reader-pad-bottom: initial;
+  --reader-pad-left: initial;
+  --reader-source-lines: initial;
+}
+
 .markdown-body {
   max-width: var(--reader-width, 860px);
   margin: 0 auto;

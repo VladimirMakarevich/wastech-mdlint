@@ -7,6 +7,7 @@ import {
   DEFAULT_SETTINGS,
   accentColor,
   NUMBER_RANGES,
+  SITE_VARIABLES,
   STORAGE_KEY,
   VARIABLE_NAME,
   allVariables,
@@ -209,6 +210,28 @@ describe("custom properties", () => {
       expect(name).toMatch(VARIABLE_NAME);
       expect(css, name).toContain(`var(${name}, ${value})`);
     }
+  });
+
+  // The settings for a document's text apply only on the pages that show one: everywhere else the
+  // stylesheet resets each of them to `initial`, so its fallback applies. A property added to the
+  // model and not to that rule would restyle the graph, the dashboard and the config page again; one
+  // of the site's own listed there would stop applying on them. So the rule lists exactly the
+  // model's properties outside `SITE_VARIABLES`, and each of those is a property the model makes.
+  it("resets every text setting outside the reading pages, and no setting of every page", async () => {
+    const css = await readFile(
+      new URL("../assets/viewer.css", import.meta.url),
+      "utf8",
+    );
+    const rule =
+      /\.content:not\(\.is-reading\) \{([^}]*)\}/.exec(css)?.[1] ?? "";
+    const reset = [...rule.matchAll(/(--reader-[a-z-]+): initial;/g)].map(
+      (match) => match[1],
+    );
+    const all = Object.keys(allVariables(DEFAULT_SETTINGS));
+    expect(SITE_VARIABLES.every((name) => all.includes(name))).toBe(true);
+    expect(reset.sort()).toEqual(
+      all.filter((name) => !SITE_VARIABLES.includes(name)).sort(),
+    );
   });
 
   // `theme.ts` sets the stored properties before the first paint, and as a classic script it cannot

@@ -341,6 +341,7 @@ export class DocumentRoutes {
       await this.ctx.page(
         {
           ...this.withReviewParts(params, shown, introChanged),
+          reading: true,
           // Only where the page has the switches: elsewhere none of the choices changes what it shows.
           ...(changes === undefined
             ? {}
@@ -572,6 +573,7 @@ export class DocumentRoutes {
         {
           title: relPath,
           article: await sourceArticle(relPath, absolutePath),
+          reading: true,
           displayPath: relPath,
           absolutePath: this.ctx.absolutePathOf(relPath),
         },

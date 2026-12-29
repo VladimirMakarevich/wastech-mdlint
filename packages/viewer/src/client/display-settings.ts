@@ -13,10 +13,13 @@ import {
 import { segmentedControl } from "./segmented.js";
 
 // The header's display settings: a button at the right end of the bar opens a panel that slides in
-// from the right edge, where the reader sets the accent color and fonts of the whole site and the article's own fonts,
-// sizes, spacing, width and margins. Every change applies as it is made and is remembered for this
-// address, like the theme; `theme.ts` puts the stored values back before the first paint, so a page never shows the defaults
-// first and then jumps - not on the next page, not after the viewer restarts.
+// from the right edge, where the reader sets the accent color and fonts of every page, and the fonts,
+// sizes, spacing, width and margins of a document's text. The groups say which is which, since the
+// second kind applies only on the pages that show a document - a document, a linked file shown as
+// text, the Changes page - and the graph, the dashboard and the config page keep their own column.
+// Every change applies as it is made and is remembered for this address, like the theme; `theme.ts`
+// puts the stored values back before the first paint, so a page never shows the defaults first and
+// then jumps - not on the next page, not after the viewer restarts.
 
 type NumericKey = keyof typeof NUMBER_RANGES;
 
@@ -217,7 +220,7 @@ function panelSections(controls: PanelControls): HTMLElement[] {
     }
   });
 
-  const margins = group("Margins", [
+  const margins = group("Document margins", [
     controls.number("paddingTop", "Top"),
     controls.number("paddingRight", "Right"),
     controls.number("paddingBottom", "Bottom"),
@@ -234,7 +237,7 @@ function panelSections(controls: PanelControls): HTMLElement[] {
   });
 
   return [
-    group("Whole site", [
+    group("Every page", [
       controls.accent("Accent color"),
       controls.select("siteFont", "Font", [
         ["system", "System"],
@@ -250,7 +253,7 @@ function panelSections(controls: PanelControls): HTMLElement[] {
       ]),
       controls.fontName("customSiteCodeFont", "siteCodeFont", "Font name"),
     ]),
-    group("Text", [
+    group("Document text", [
       controls.select("textFont", "Font", [
         ["system", "Same as the site"],
         ["serif", "Serif"],
@@ -268,13 +271,13 @@ function panelSections(controls: PanelControls): HTMLElement[] {
         ["justify", "Justified"],
       ]),
     ]),
-    group("Layout", [
+    group("Document layout", [
       width,
       controls.checkbox("fullWidth", "Fill the column"),
       controls.checkbox("sourceLines", "Source line numbers"),
     ]),
     margins,
-    group("Code", [
+    group("Code in documents", [
       controls.select("codeFont", "Font", [
         ["system", "Same as the site"],
         ["custom", "Other…"],

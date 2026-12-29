@@ -64,6 +64,7 @@ export class ChangesRoutes {
           title: "Changes",
           section: "changes",
           firstScreen: true,
+          reading: true,
           article: renderChangesArticle(
             review,
             mode,

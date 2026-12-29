@@ -2,8 +2,8 @@ import type { Element, ElementContent } from "hast";
 import { h } from "hastscript";
 
 import {
+  DASHBOARD_SELECTION,
   type DashboardChange,
-  dashboardHref,
   type DashboardQuery,
   type DashboardResult,
   type DashboardRow,
@@ -289,6 +289,18 @@ const ARIA_SORT: Record<SortDirection, string> = {
 
 // A column's header links to the table sorted by it: the other way round when it is the sorted
 // column already, else in the column's own first direction.
+// A sort link back to the defaults on a page with no filters would name nothing the dashboard
+// selects by, and an address like that is filled in with the reader's remembered folder and filter -
+// so clicking "Path" on a page showing every document could narrow it. Naming the empty folder makes
+// it an address that says "every document".
+function sortHref(query: DashboardQuery): string {
+  const params = dashboardSearchParams(query);
+  if (!DASHBOARD_SELECTION.some((key) => params.has(key))) {
+    params.set("folder", "");
+  }
+  return `/dashboard?${params.toString()}`;
+}
+
 function sortHeader(query: DashboardQuery, column: Column): Element {
   const active = query.sort === column.key;
   const dir = active ? OPPOSITE[query.dir] : defaultDirection(column.key);
@@ -297,7 +309,7 @@ function sortHeader(query: DashboardQuery, column: Column): Element {
     { scope: "col", ariaSort: active ? ARIA_SORT[query.dir] : undefined },
     h(
       "a.dashboard-sort",
-      { href: dashboardHref({ ...query, sort: column.key, dir }) },
+      { href: sortHref({ ...query, sort: column.key, dir }) },
       column.label,
     ),
   );

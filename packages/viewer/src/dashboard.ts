@@ -161,6 +161,15 @@ const KNOWN_PARAMS = [
 ];
 
 /**
+ * The parameters that say which documents the dashboard shows and in what order - every one but the
+ * comparison, which is a switch of its own above the tree. An address naming any of them states the
+ * whole selection, so the reader's remembered folder and changed filter are not filled in for it.
+ */
+export const DASHBOARD_SELECTION: readonly string[] = KNOWN_PARAMS.filter(
+  (key) => key !== "compare",
+);
+
+/**
  * Read a dashboard query from the address.
  *
  * Strict, the way the config is: an unknown parameter, value or rule is refused with a message

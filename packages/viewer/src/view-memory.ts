@@ -4,10 +4,12 @@ import type { IncomingMessage } from "node:http";
 import type { CompareMode } from "./changes.js";
 import { compareOf } from "./review-queries.js";
 
-// The reader's last choice of each switch - the comparison, picked above the tree on every page, and
-// the baseline and the view, picked above a changed document and on the Changes page - so the next
-// page opens as the reader left the last one rather than back at the defaults every time a file is
-// picked in the tree.
+// The reader's last choice of each switch - the comparison, picked above the tree on every page; the
+// baseline and the view, picked above a changed document and on the Changes page; the folder the
+// graph and the dashboard narrow to, one choice for both; and whether the reader keeps to the changed
+// documents, which the tree's switch, the dashboard's filter and the graph's rings all follow - so the
+// next page opens as the reader left the last one rather than back at the defaults every time a file
+// is picked in the tree.
 //
 // The page script remembers a choice in a cookie when the reader clicks a switch; the server reads
 // that cookie where an address names none. A cookie rather than the browser's storage, which the
@@ -52,6 +54,59 @@ export function withRememberedView(
     if (!named && value !== null) {
       merged.set(key, value);
     }
+  }
+  return merged;
+}
+
+/**
+ * The graph's or the dashboard's address completed with the remembered folder and changed-only
+ * choice, or the address itself when nothing remembered applies. Picked on one page, the folder was
+ * otherwise lost on the way to the other, and "changed" was three controls that each kept its own
+ * state.
+ *
+ * Only an address that names none of the page's own selection (`selection`: every dashboard filter
+ * and its sort, or the graph's folder and changes box) is completed. Any other address is a whole
+ * statement of what to show, in which a folder left out is every document and a filter left out is
+ * off: that is how a GET form leaves an unticked box and how a page's own sort links leave the
+ * defaults, so reading the absence as "whatever is remembered" put back a filter the reader had just
+ * turned off, or narrowed a shared link to a folder its sender never chose. The comparison and the
+ * graph's focused document are not part of the selection - the header's links name them, and a page
+ * opened from there should still open on the reader's folder.
+ *
+ * `changesParam` is the page's name for the changed-only choice - the graph's `changes`, the
+ * dashboard's `changed` - or `undefined` where there are no changes to keep to. A remembered folder is
+ * used only when `accepts` takes it, which the caller limits to the corpus's own folders - one deleted
+ * since is no choice, rather than a page that answers "no such folder" for an address nobody typed -
+ * and on the graph to a folder holding the document the address focuses, which would otherwise open
+ * greyed out as outside the view. The caller redirects to a completed address, so what the page shows
+ * is in its address: a reload, Back and a copied link keep showing it, whatever another tab has
+ * remembered since.
+ */
+export function withRememberedScope(
+  request: IncomingMessage,
+  params: URLSearchParams,
+  cookieName: string,
+  page: {
+    selection: readonly string[];
+    changesParam: "changes" | "changed" | undefined;
+    accepts: (folder: string) => boolean;
+  },
+): URLSearchParams {
+  const remembered = rememberedView(request.headers.cookie, cookieName);
+  if (
+    remembered === undefined ||
+    page.selection.some((key) => params.has(key))
+  ) {
+    return params;
+  }
+  const merged = new URLSearchParams(params);
+  const folder = remembered.get("folder");
+  // An empty folder is every document, which the address already shows by leaving it out.
+  if (folder !== null && folder !== "" && page.accepts(folder)) {
+    merged.set("folder", folder);
+  }
+  if (page.changesParam !== undefined && remembered.get("changed") === "1") {
+    merged.set(page.changesParam, "1");
   }
   return merged;
 }

@@ -45,14 +45,41 @@
   // the marks it narrows to: narrowed only once its module had run, the whole tree showed first, the
   // switch slid on, and then most rows vanished under the restored scroll position. This repeats
   // what `applyTreeFilter` in `diagnostics.ts` and `applyFilter` in `changes.ts` do for the same
-  // switches and storage keys, which a classic script cannot import; those modules take over from
-  // here and leave this state as it is, since their data is the same.
+  // switches and their stored choices, which a classic script cannot import; those modules take over
+  // from here and leave this state as it is, since their data is the same.
   function storedOn(key: string): boolean {
     try {
       return localStorage.getItem(key) === "1";
     } catch {
       return false;
     }
+  }
+
+  // The changed switch is one choice with the dashboard's changed filter and the graph's rings, kept
+  // in the repository's cookie the page names in its head; this repeats `rememberedChanged` over
+  // `readRemembered`, which a classic script cannot import either.
+  function rememberedChangedOn(): boolean {
+    const name = document.querySelector<HTMLMetaElement>(
+      'meta[name="wastech-view-cookie"]',
+    )?.content;
+    if (name === undefined) {
+      return false;
+    }
+    for (const part of document.cookie.split(";")) {
+      const separator = part.indexOf("=");
+      if (separator !== -1 && part.slice(0, separator).trim() === name) {
+        try {
+          return (
+            new URLSearchParams(
+              decodeURIComponent(part.slice(separator + 1).trim()),
+            ).get("changed") === "1"
+          );
+        } catch {
+          return false;
+        }
+      }
+    }
+    return false;
   }
 
   // Opens the folders on the way to the rows `attribute` flags, marked as `opener`'s, so turning the
@@ -107,7 +134,7 @@
       return;
     }
     const unreviewed = switchOf(scroller, "unreviewed");
-    changed.checked = storedOn("wastech-mdlint-viewer:tree-changed-only");
+    changed.checked = rememberedChangedOn();
     const leftOnly =
       unreviewed !== null &&
       storedOn("wastech-mdlint-viewer:tree-unreviewed-only");
