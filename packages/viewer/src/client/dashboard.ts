@@ -127,6 +127,13 @@ function swapResults(
   )) {
     form.append(document.importNode(field, true));
   }
+  // The comparison's switch above the tree leads to this page on another comparison, filters and
+  // all; drawn for the address the page was opened with, it would drop every filter set since.
+  const nextCompare = next.querySelector("nav.tree-compare");
+  const compare = document.querySelector("nav.tree-compare");
+  if (nextCompare !== null && compare !== null) {
+    compare.replaceWith(document.importNode(nextCompare, true));
+  }
   return true;
 }
 

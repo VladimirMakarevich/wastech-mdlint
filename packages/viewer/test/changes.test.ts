@@ -419,6 +419,29 @@ describe.skipIf(!hasGit)("the Changes section (requires git on PATH)", () => {
     );
   });
 
+  // The switch's links repeat the page's own address, and the not-found page answers any address: a
+  // path starting with two slashes, a backslash or a whole URL must not turn them into links to
+  // another site.
+  it("keeps the comparison's links on this site whatever the address", async () => {
+    for (const address of [
+      "//evil.example/x",
+      "/\\evil.example/x",
+      "http://evil.example/x",
+    ]) {
+      const { status, body } = await get(port, address);
+      expect(status, address).toBe(404);
+      const links = [
+        ...(
+          /<nav class="tree-compare[\s\S]*?<\/nav>/.exec(body)?.[0] ?? ""
+        ).matchAll(/href="([^"]+)"/g),
+      ].map((match) => match[1]!);
+      expect(links, address).toHaveLength(3);
+      for (const link of links) {
+        expect(link, address).toMatch(/^\/[^/\\]/);
+      }
+    }
+  });
+
   it("puts a hidden changed-files switch above the tree", async () => {
     const { body } = await get(port, "/doc/README.md");
     expect(body).toContain(
@@ -957,6 +980,13 @@ describe.skipIf(!hasGit)("the Changes section (requires git on PATH)", () => {
     );
     expect(page).toContain(
       '<a class="changes-banner-link" href="/changes?compare=commits&#x26;since=base#change.rules%2Fstyle.md">Changes page</a>',
+    );
+    // A document only the uncommitted work changed has no card in that list: its way back is to the
+    // whole branch's, which has one.
+    expect(
+      articleOf((await get(port, "/doc/docs/new.md?compare=commits")).body),
+    ).toContain(
+      '<a class="changes-banner-link" href="/changes?compare=branch&#x26;since=base#change.docs%2Fnew.md">Changes page</a>',
     );
     expect(page).toContain(
       '<a class="segment" href="/doc/rules/style.md?diff=off&#x26;since=base&#x26;compare=commits">Off</a>',
@@ -1783,7 +1813,11 @@ describe.skipIf(!hasGit)("a watched repository (requires git on PATH)", () => {
     fixture.git("commit", "-q", "--allow-empty", "-m", "nothing changed");
     expect(await tracker.review("branch")).toBe(first);
 
-    expect(await tracker.gitMoved()).toEqual(["branch"]);
+    expect(await tracker.gitMoved()).toEqual([
+      "branch",
+      "commits",
+      "uncommitted",
+    ]);
     const second = await tracker.review("branch");
     expect(second).not.toBe(first);
     // Nothing moved since: a report from the watcher, such as another branch's ref, changes nothing.
@@ -1798,7 +1832,9 @@ describe.skipIf(!hasGit)("a watched repository (requires git on PATH)", () => {
   // The open pages are told which comparisons moved, so a page reloads only when its own did, and the
   // one the reader's pages show is computed again at once, so the next page draws its tree from it
   // without waiting for git. Every comparison ends at or starts from HEAD, so a commit moves all of
-  // them; the base branch moving - a fetch - moves the branch's and leaves the uncommitted work's.
+  // them; the base branch moving - a fetch - moves the branch's and the commits' and leaves the
+  // uncommitted work's. Each is named whether or not this server keeps it ready: another tab may
+  // show one it keeps nothing of - commits only here - and must still hear that its list moved.
   it("tells which comparisons a move of git changed, and has the shown one ready", async () => {
     const fixture = await featureBranch();
     const corpus = await Corpus.load({ cwd: fixture.repo });
@@ -1811,12 +1847,16 @@ describe.skipIf(!hasGit)("a watched repository (requires git on PATH)", () => {
     const uncommitted = await tracker.review("uncommitted");
 
     fixture.git("branch", "-f", "main", "HEAD");
-    expect(await tracker.gitMoved()).toEqual(["branch"]);
+    expect(await tracker.gitMoved()).toEqual(["branch", "commits"]);
     expect(tracker.cached("branch")).not.toBe(branch);
     expect(tracker.cached("uncommitted")).toBe(uncommitted);
 
     fixture.commit("commit the work");
-    expect(await tracker.gitMoved()).toEqual(["branch", "uncommitted"]);
+    expect(await tracker.gitMoved()).toEqual([
+      "branch",
+      "commits",
+      "uncommitted",
+    ]);
     expect(tracker.cached("uncommitted")).toMatchObject({ documents: [] });
   }, 60_000);
 

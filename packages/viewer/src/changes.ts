@@ -211,11 +211,15 @@ export class ChangeTracker {
    * Called when the watcher on git's `HEAD` and refs saw something move. Each kept review is checked
    * against git and dropped when it no longer matches, and the ones kept ready are computed again
    * where they were, so the next page draws its tree from them without waiting for git; answers the
-   * comparisons whose review is now a different one, which the open pages are then told. Each is
-   * judged on its own: every comparison ends at or starts from `HEAD`, so a commit moves them all,
-   * but the base branch moving - a fetch - moves the branch's and leaves the uncommitted work's, and
-   * a page on that comparison has nothing to redraw. A ref of some other branch moving changes
-   * nothing they show, and answers none.
+   * comparisons that moved, which the open pages are then told.
+   *
+   * Every comparison is answered for, not only the ones kept ready: another tab may show one this
+   * server keeps nothing of, and it must still hear that its list moved. They move together as git
+   * does - the branch's and the commits' both run from where the branch left its base to `HEAD` or
+   * past it, so either moving moves both, and the uncommitted work's starts at `HEAD`, so it moves
+   * exactly when `HEAD` does. A fetch that moves only the base therefore leaves a page on the
+   * uncommitted work with nothing to redraw. A ref of some other branch moving changes nothing they
+   * show, and answers none.
    */
   async gitMoved(): Promise<CompareMode[]> {
     const modes = this.keptModes();
@@ -235,14 +239,27 @@ export class ChangeTracker {
         }
       }
     }
-    const moved: CompareMode[] = [];
+    const moved = new Set<CompareMode>();
+    const after = new Map<CompareMode, ReviewResult | undefined>();
     for (const mode of modes) {
-      const after = await this.review(mode).catch(() => undefined);
-      if (after !== undefined && after !== before.get(mode)) {
-        moved.push(mode);
+      const now = await this.review(mode).catch(() => undefined);
+      after.set(mode, now);
+      if (now !== undefined && now !== before.get(mode)) {
+        moved.add(mode);
       }
     }
-    return moved;
+    if (moved.has("branch") || moved.has("commits")) {
+      moved.add("branch");
+      moved.add("commits");
+      // Where either side's `HEAD` is unknown, the uncommitted work may have moved too, and a page
+      // told once too often only reloads.
+      const headBefore = headOf(before.get("branch"));
+      const headAfter = headOf(after.get("branch"));
+      if (headBefore === undefined || headBefore !== headAfter) {
+        moved.add("uncommitted");
+      }
+    }
+    return COMPARE_MODES.filter((mode) => moved.has(mode));
   }
 
   /**
@@ -367,6 +384,14 @@ export class ChangeTracker {
     });
     return "available" in review ? review : { ...review, snapshot, mode };
   }
+}
+
+// The commit a review ends at or compares the work tree with, or nothing for a review that could not be
+// made.
+function headOf(review: ReviewResult | undefined): string | undefined {
+  return review === undefined || "available" in review
+    ? undefined
+    : review.set.head;
 }
 
 /**

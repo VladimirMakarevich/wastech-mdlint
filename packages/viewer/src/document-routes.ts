@@ -220,11 +220,27 @@ export class DocumentRoutes {
         review,
         ...problem,
         marked: { review: branch, compare: "branch" },
+        ...(asked === "commits" && !(await this.inCommits(document))
+          ? { outsideCommits: true as const }
+          : {}),
       };
     }
     return review === undefined
       ? undefined
       : { compare, review, marked: { review, compare } };
+  }
+
+  // Whether the commits-only list has a card for the document. A page on that comparison shows the
+  // whole branch, which also lists documents only the uncommitted work changed; their way back must
+  // not lead to a list without them. Matched by path alone: that list ends at the last commit, so its
+  // text is not the one on disk.
+  private async inCommits(document: ParsedDocument): Promise<boolean> {
+    const review = await this.ctx.changes?.review("commits");
+    return (
+      review !== undefined &&
+      !("available" in review) &&
+      review.documents.some((entry) => entry.path === document.path)
+    );
   }
 
   /**

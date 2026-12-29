@@ -93,6 +93,10 @@ export type BannerChanges = {
   // place of a claim that the document has no uncommitted changes.
   problem?: string;
   marked: { review: DocumentReview; compare: CompareMode };
+  // On commits only, set where that list has no card for the document - one only the uncommitted
+  // work changed - so the way back leads to the whole branch's list, which has it, rather than to a
+  // list it is missing from.
+  outsideCommits?: true;
 };
 
 export const BASELINES: readonly (readonly [Baseline, string])[] = [
@@ -159,7 +163,10 @@ export function renderChangeBanner(
   // The Changes page's list to go back to: the comparison's own, or - for a document it does not
   // list, one with no uncommitted changes - the list the document's mark was made from, which has its
   // card to land on.
-  const listed = review === undefined ? changes.marked.compare : compare;
+  let listed = review === undefined ? changes.marked.compare : compare;
+  if (listed === "commits" && changes.outsideCommits === true) {
+    listed = "branch";
+  }
   return h("div.changes-banner", [
     h("div.changes-banner-status", [
       review === undefined ? undefined : statusBadge(review.status),

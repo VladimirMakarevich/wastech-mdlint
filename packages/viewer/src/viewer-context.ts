@@ -150,11 +150,16 @@ function compareHrefs(
       shown.set(key, value);
     }
   }
+  // The path as the request wrote it, but starting with exactly one `/`, so the link stays on this
+  // site. Two of them, or a `\` that browsers read as one, would make it protocol-relative -
+  // `//evil.example/x` is another site - and a request line in absolute form names a whole URL; the
+  // not-found page answers any path, so a link from elsewhere could plant either there.
+  const sitePath = `/${address.path.replace(/^[/\\]+/, "")}`;
   const hrefs = {} as Record<CompareMode, string>;
   for (const mode of COMPARE_MODES) {
     const query = new URLSearchParams(shown);
     query.set("compare", mode);
-    hrefs[mode] = `${address.path}?${query.toString()}`;
+    hrefs[mode] = `${sitePath}?${query.toString()}`;
   }
   return hrefs;
 }
