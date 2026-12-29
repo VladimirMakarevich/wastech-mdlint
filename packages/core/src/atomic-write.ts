@@ -170,17 +170,50 @@ export async function writeFilesAtomic(
   return { ok: true, written };
 }
 
+export type AtomicWriteOptions = {
+  /**
+   * Asked once the temp file is staged, right before the rename that commits it; `false` discards
+   * the temp and leaves the target exactly as it was. It is for a caller whose right to write can
+   * lapse while the write runs - another process taking over a lock it holds - so the last check
+   * falls after the slow part, writing the temp file, rather than before it, and only the rename
+   * itself is left between the answer and the commit. An error it throws discards the temp too, and
+   * is thrown on.
+   */
+  commitIf?: () => Promise<boolean>;
+};
+
 /**
  * Single-file atomic write for the call sites that have nothing partial to report - a failure is
  * simply thrown, preserving the original fs error (errno included) so the host maps it the same way
- * it mapped the bare `writeFile` this replaces.
+ * it mapped the bare `writeFile` this replaces. Answers whether the file was written, which is
+ * `false` only when `commitIf` declined.
  */
 export async function writeFileAtomic(
   filePath: string,
   content: string,
-): Promise<void> {
-  const result = await writeFilesAtomic([{ path: filePath, content }]);
-  if (!result.ok) {
-    throw result.error;
+  options: AtomicWriteOptions = {},
+): Promise<boolean> {
+  const { commitIf } = options;
+  if (commitIf === undefined) {
+    const result = await writeFilesAtomic([{ path: filePath, content }]);
+    if (!result.ok) {
+      throw result.error;
+    }
+    return true;
   }
+  const staged = await stageWrite({ path: filePath, content });
+  let commit: boolean;
+  try {
+    commit = await commitIf();
+    if (commit) {
+      await rename(staged.tempPath, staged.target);
+    }
+  } catch (error) {
+    await discardTemps([staged]);
+    throw error;
+  }
+  if (!commit) {
+    await discardTemps([staged]);
+  }
+  return commit;
 }

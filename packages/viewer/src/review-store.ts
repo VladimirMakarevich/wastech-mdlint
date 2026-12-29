@@ -1,9 +1,11 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
+  link,
   mkdir,
   open,
   readdir,
   readFile,
+  rename,
   stat,
   unlink,
   utimes,
@@ -25,7 +27,7 @@ import {
 // On disk, in the clone's own folder of the state directory:
 //   review.json        the index: per path, the hashes of the texts reviewed there, newest first,
 //                      and per path and section the hashes of the sections' own texts
-//   review.lock        present only while a viewer is writing
+//   review.lock        present only while a viewer is writing, holding that write's token
 //   texts/<hash>.md    each reviewed text, once, for the diff "since my last review"
 // The texts are kept because the version a reader reviewed may never have been committed, so git
 // cannot give it back. Markdown is small, and a text no mark refers to is dropped on the next write.
@@ -60,13 +62,28 @@ const VERSIONS_PER_PATH = 10;
 // A write of one mark holds the lock for milliseconds. One older than this was left by a viewer that
 // died while writing, and is taken over rather than blocking every mark until someone deletes it by
 // hand. A write that runs longer - marking every document of a large branch writes a text for each,
-// which a virus scanner checking every new file can stretch past this - keeps its lock fresh while
-// it works, or another viewer would take the lock over and one of the two would lose its marks.
+// which a virus scanner checking every new file can stretch past this - keeps its lock fresh on a
+// timer while it works, so even one slow file does not let another viewer take the lock over.
+//
+// Age alone cannot tell a dead viewer from one that is merely stalled - suspended, its clock stepped
+// by a time sync, its folder on a share whose clock differs - so a live write can still lose its lock.
+// Each lock therefore holds a token of the write that made it, and a write checks the token is still
+// there before it replaces the index and before it removes the lock. Without that check the stalled
+// writer would rename an index read before the new holder's, dropping the new holder's mark, and
+// then delete the new holder's lock, letting a third viewer in beside it.
 const LOCK_STALE_MS = 10_000;
-// How often a long write touches its lock: well within the time after which it would count as left.
+// How often a write touches its lock: well within the time after which it would count as left.
 const LOCK_REFRESH_MS = 1_000;
+// How long a write keeps its lock fresh at most. A write that has not finished by then is taken to
+// be hung - a file on a share that never answers - and its lock is left to turn stale, so the other
+// viewers of the clone can mark again; should the write ever resume, it finds its token gone before
+// the index and gives up. Marking every document of a branch of thousands takes well under this.
+const LOCK_HOLD_MS = 60_000;
 const LOCK_RETRY_MS = 25;
 const LOCK_WAIT_MS = 3_000;
+// How many times a read of the lock is tried before a failure counts: a virus scanner that opens a
+// file just written lets go of it within tens of milliseconds.
+const LOCK_READ_ATTEMPTS = 20;
 
 /** One section of a document as a page shows it: its key and the hash of its own text. */
 export type SectionHash = { key: string; hash: string };
@@ -305,86 +322,182 @@ export class ReviewStore {
     } catch (error) {
       return failed(error);
     }
-    const lock = await this.acquire();
-    if (lock !== undefined) {
-      return lock;
+    const token = await this.acquire();
+    if (typeof token !== "string") {
+      return token;
     }
-    try {
-      const index = await this.readIndex();
-      if (!index.ok) {
-        return { ok: false, status: "refused", message: index.message };
+    // On a timer rather than between steps, so a single slow file - the index, or one text a virus
+    // scanner holds - is covered too. `unref`, so the timer alone never keeps the process running.
+    // Touches run one after another, and the last is awaited before the lock is let go, so none
+    // lands on a lock another viewer made after this one was removed.
+    const acquired = Date.now();
+    let touching = Promise.resolve();
+    const heartbeat = setInterval(() => {
+      if (Date.now() - acquired > LOCK_HOLD_MS) {
+        clearInterval(heartbeat);
+        return;
       }
-      const documents = new Map(
-        [...index.documents].map(([key, hashes]) => [key, [...hashes]]),
-      );
-      const sections: SectionMarks = new Map(
-        [...index.sections].map(([key, marks]) => [
-          key,
-          new Map(
-            [...marks].map(([section, hashes]) => [section, [...hashes]]),
-          ),
-        ]),
-      );
-      const texts = applyChange({ documents, sections }, change, this.keyOf);
+      touching = touching.then(() => this.touch(token));
+    }, LOCK_REFRESH_MS);
+    heartbeat.unref();
+    try {
+      return await this.write(change, token);
+    } finally {
+      clearInterval(heartbeat);
+      await touching;
+      await this.release(token);
+    }
+  }
 
-      // Every text this change created is taken back if any later write fails - another text or the
-      // index - so a failed mark of many documents leaves the folder as it found it, not with the
-      // texts of the documents written before the one that failed.
-      const created: string[] = [];
-      const removeCreated = () =>
-        Promise.all(
+  // The write itself, under the lock `token` names. Each step that touches what another viewer may
+  // rely on - replacing the index, taking texts back, dropping the unreferenced ones - first checks
+  // that the lock is still this write's.
+  private async write(
+    change: MarkChange,
+    token: string,
+  ): Promise<WriteOutcome> {
+    const index = await this.readIndex();
+    if (!index.ok) {
+      return { ok: false, status: "refused", message: index.message };
+    }
+    const documents = new Map(
+      [...index.documents].map(([key, hashes]) => [key, [...hashes]]),
+    );
+    const sections: SectionMarks = new Map(
+      [...index.sections].map(([key, marks]) => [
+        key,
+        new Map([...marks].map(([section, hashes]) => [section, [...hashes]])),
+      ]),
+    );
+    const texts = applyChange({ documents, sections }, change, this.keyOf);
+
+    // Every text this change created is taken back if any later write fails - another text or the
+    // index - so a failed mark of many documents leaves the folder as it found it, not with the
+    // texts of the documents written before the one that failed. Only while the lock is provably
+    // still this write's: a viewer that took it over may have found one of these texts on disk,
+    // skipped writing it, and be about to write an index that refers to it. A text left behind that
+    // no mark refers to is dropped by the next write.
+    const created: string[] = [];
+    const removeCreated = async () => {
+      if ((await this.lockState(token, LOCK_READ_ATTEMPTS)).state === "mine") {
+        await Promise.all(
           created.map((target) => unlink(target).catch(() => undefined)),
         );
-      // One after another, so two listed documents with the same text find it already written
-      // rather than both writing it.
-      let touched = Date.now();
-      for (const { hash, text } of texts) {
-        if (Date.now() - touched > LOCK_REFRESH_MS) {
-          touched = Date.now();
-          const now = new Date(touched);
-          // A lock that cannot be touched is still held; at worst it ages as it did before.
-          await utimes(this.lockPath, now, now).catch(() => undefined);
-        }
-        const target = path.join(this.textsDir, `${hash}.md`);
-        const exists = await stat(target).then(
-          () => true,
-          () => false,
-        );
-        if (exists) {
-          continue;
-        }
-        try {
-          await writeFileAtomic(target, normalizeText(text));
-        } catch (error) {
-          await removeCreated();
-          return failed(error);
-        }
-        created.push(target);
+      }
+    };
+    // One after another, so two listed documents with the same text find it already written
+    // rather than both writing it.
+    for (const { hash, text } of texts) {
+      const target = path.join(this.textsDir, `${hash}.md`);
+      const exists = await stat(target).then(
+        () => true,
+        () => false,
+      );
+      if (exists) {
+        continue;
       }
       try {
-        await writeFileAtomic(
-          this.indexPath,
-          serializeIndex(this.commonDir, documents, sections),
-        );
+        await writeFileAtomic(target, normalizeText(text));
       } catch (error) {
         await removeCreated();
         return failed(error);
       }
-      await this.dropUnreferencedTexts(documents);
-      return {
-        ok: true,
-        marks: new ReviewMarks(documents, sections, this.keyOf),
-      };
-    } finally {
+      created.push(target);
+    }
+    // A viewer that took the lock over has read the index too, perhaps after writing its own marks
+    // into it, and renaming the index this write merged into over it would drop them. So the lock
+    // is checked once the index's temporary file is written - the slow part - right before the
+    // rename, and this write gives up when it is no longer its own, asking its reader to try again.
+    // Only the rename itself is left between that answer and the commit; closing even that would
+    // take a lock the operating system enforces. A lock that cannot be read at all proves nothing
+    // either way, and is reported as the failure it is rather than as another viewer's write.
+    // Typed by assertion rather than annotation: set inside `commitIf`, it must not be narrowed to
+    // the value it starts with.
+    let lock = { state: "mine" } as LockState;
+    try {
+      const committed = await writeFileAtomic(
+        this.indexPath,
+        serializeIndex(this.commonDir, documents, sections),
+        {
+          commitIf: async () => {
+            lock = await this.lockState(token, LOCK_READ_ATTEMPTS);
+            return lock.state === "mine";
+          },
+        },
+      );
+      if (!committed) {
+        return lock.state === "unknown"
+          ? failed(lock.error)
+          : {
+              ok: false,
+              status: "busy",
+              message:
+                "Another viewer of this repository took over saving review marks while this one was saving, so nothing was changed. Try again in a moment.",
+            };
+      }
+    } catch (error) {
+      await removeCreated();
+      return failed(error);
+    }
+    await this.dropUnreferencedTexts(documents, token);
+    return {
+      ok: true,
+      marks: new ReviewMarks(documents, sections, this.keyOf),
+    };
+  }
+
+  // Keeps this write's lock from counting as left. A lock that cannot be touched is still held; at
+  // worst it ages as it did before. One another viewer took over is left alone: that viewer keeps it
+  // fresh itself, and touching it would make a lock left by a viewer that then died look alive. A
+  // lock that cannot be read this once is not touched either; the next tick asks again.
+  private async touch(token: string): Promise<void> {
+    if ((await this.lockState(token)).state === "mine") {
+      const now = new Date();
+      await utimes(this.lockPath, now, now).catch(() => undefined);
+    }
+  }
+
+  // Removes the lock unless it is provably another viewer's. One that holds another write's token
+  // was made by a viewer that took this one's over, and removing it would let a third viewer in
+  // beside that one. One that cannot be read even after retrying is removed: left in place, if it is
+  // this write's, it blocks every mark of every viewer of the clone until it turns stale, while
+  // removing another viewer's costs that viewer only a write it gives up when it finds its own
+  // token gone before the index - never a mark.
+  private async release(token: string): Promise<void> {
+    if ((await this.lockState(token, LOCK_READ_ATTEMPTS)).state !== "other") {
       await unlink(this.lockPath).catch(() => undefined);
     }
   }
 
+  // Whether the lock is still the one this write made: "mine"; "other" when it is gone or holds
+  // another write's token; "unknown" when it could not be read. Read back rather than remembered,
+  // since another viewer may have removed it as stale and made its own in its place. A read can
+  // fail for a moment without saying anything about the lock - Windows refuses to open a file a
+  // virus scanner is checking, any system runs out of file handles under load - so it is tried
+  // `attempts` times before the answer is "unknown".
+  private async lockState(token: string, attempts = 1): Promise<LockState> {
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        const held = await readFile(this.lockPath, "utf8");
+        return { state: held === lockText(token) ? "mine" : "other" };
+      } catch (error) {
+        if (errnoCode(error) === "ENOENT") {
+          return { state: "other" };
+        }
+        if (attempt >= attempts) {
+          return { state: "unknown", error };
+        }
+        await delay(LOCK_RETRY_MS);
+      }
+    }
+  }
+
   /**
-   * Take the clone's lock, or say why not. Creating the file exclusively is atomic on every local
-   * filesystem the viewer runs on, so of two viewers only one gets it.
+   * Take the clone's lock and answer the token written into it, or say why not. Creating the file
+   * exclusively is atomic on every local filesystem the viewer runs on, so of two viewers only one
+   * gets it.
    */
-  private async acquire(): Promise<WriteOutcome | undefined> {
+  private async acquire(): Promise<string | WriteOutcome> {
     const deadline = Date.now() + this.lockWaitMs;
     for (;;) {
       let handle: Awaited<ReturnType<typeof open>> | undefined;
@@ -396,23 +509,23 @@ export class ReviewStore {
         }
       }
       if (handle !== undefined) {
-        const held = handle;
-        // The process id, for a person who finds a lock left behind; nothing reads it back, so a
-        // failure to write it leaves the lock just as held.
-        await held
-          .writeFile(`${String(process.pid)}\n`)
-          .catch(() => undefined)
-          .finally(() => held.close().catch(() => undefined));
-        return undefined;
+        // A lock whose token could not be written could never be shown to be this write's, so it
+        // would be neither refreshed nor removed: it is given straight back instead.
+        const token = randomUUID();
+        try {
+          await handle.writeFile(lockText(token));
+        } catch (error) {
+          await handle.close().catch(() => undefined);
+          await unlink(this.lockPath).catch(() => undefined);
+          return failed(error);
+        }
+        await handle.close().catch(() => undefined);
+        return token;
       }
-      const age = await stat(this.lockPath).then(
-        (stats) => Date.now() - stats.mtimeMs,
-        () => 0,
-      );
-      if (age > LOCK_STALE_MS) {
-        // Two viewers can both find the same stale lock and both remove it; then each tries to
-        // create it again and only one succeeds, so the cost of that race is one extra retry.
-        await unlink(this.lockPath).catch(() => undefined);
+      // A stale lock that could not be taken over - another viewer got to it first, or it cannot be
+      // moved - is waited on like a live one, so a lock this viewer can never remove ends in "busy"
+      // at the deadline rather than in a loop that never yields.
+      if (await this.takeOverStale()) {
         continue;
       }
       if (Date.now() >= deadline) {
@@ -425,6 +538,39 @@ export class ReviewStore {
       }
       await delay(LOCK_RETRY_MS);
     }
+  }
+
+  // Removes the lock when it is stale, and only the stale one; answers whether it did. Two viewers
+  // can find the same stale lock at once, and if each removed whatever lock was at the path, the
+  // slower would remove the lock the faster had just made in its place. Renaming the lock aside
+  // first takes exactly one file, the one at the path at that instant, so it is judged after it is
+  // taken: still stale, it is deleted; fresh - another viewer's, made since - it is put back with a
+  // link, which fails rather than replace a lock made in the meantime. Should it fail, the viewer
+  // whose lock it was finds its token gone before it writes the index, and gives up.
+  private async takeOverStale(): Promise<boolean> {
+    const age = await stat(this.lockPath).then(
+      (stats) => Date.now() - stats.mtimeMs,
+      () => 0,
+    );
+    if (age <= LOCK_STALE_MS) {
+      return false;
+    }
+    const aside = `${this.lockPath}.${randomUUID()}.stale`;
+    try {
+      await rename(this.lockPath, aside);
+    } catch {
+      // Gone already, or held open the way Windows holds a file a virus scanner is reading.
+      return false;
+    }
+    const movedAge = await stat(aside).then(
+      (stats) => Date.now() - stats.mtimeMs,
+      () => Infinity,
+    );
+    if (movedAge <= LOCK_STALE_MS) {
+      await link(aside, this.lockPath).catch(() => undefined);
+    }
+    await unlink(aside).catch(() => undefined);
+    return movedAge > LOCK_STALE_MS;
   }
 
   // Whether creating the lock failed because another viewer holds it, rather than because the folder
@@ -465,8 +611,13 @@ export class ReviewStore {
     return parseIndex(text);
   }
 
+  // The folder is listed first and the lock checked after, right before anything is removed: a
+  // text a viewer that took the lock over writes for its own index is either written after the
+  // listing, so not in it, or written after the takeover, which the check then sees. Unless the lock
+  // is provably still this write's, nothing is dropped; a later write drops what is left.
   private async dropUnreferencedTexts(
     documents: ReadonlyMap<string, readonly string[]>,
+    token: string,
   ): Promise<void> {
     const referenced = new Set([...documents.values()].flat());
     const names = await readdir(this.textsDir).catch(() => [] as string[]);
@@ -474,6 +625,12 @@ export class ReviewStore {
       const hash = TEXT_FILE.exec(name)?.[1];
       return hash !== undefined && !referenced.has(hash);
     });
+    if (
+      unreferenced.length === 0 ||
+      (await this.lockState(token, LOCK_READ_ATTEMPTS)).state !== "mine"
+    ) {
+      return;
+    }
     await Promise.all(
       unreferenced.map((name) =>
         unlink(path.join(this.textsDir, name)).catch(() => undefined),
@@ -827,6 +984,16 @@ function sectionMarksOf(
     }
   }
   return parsed;
+}
+
+type LockState =
+  | { state: "mine" | "other" }
+  | { state: "unknown"; error: unknown };
+
+// The process id is for a person who finds a lock left behind; the token, made fresh for each write,
+// is what tells that write's lock from one another viewer made in its place after taking it over.
+function lockText(token: string): string {
+  return `${String(process.pid)}\n${token}\n`;
 }
 
 function failed(error: unknown): WriteOutcome {

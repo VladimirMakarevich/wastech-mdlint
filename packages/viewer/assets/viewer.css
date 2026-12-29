@@ -3201,6 +3201,32 @@ a:hover {
   font-size: 14px;
 }
 
+/* Several changes set aside: below the one explanation, each change has a row of its own, its label
+   beside its actions, so an action is never read as belonging to another. The rows share one grid,
+   its first column as wide as the widest label in whatever font the reader picked, so labels never
+   wrap and every row's buttons start at the same place. */
+.config-notice-drafts {
+  display: grid;
+  flex-basis: 100%;
+  grid-template-columns: max-content 1fr;
+  gap: var(--space-2) var(--space-4);
+  align-items: center;
+}
+
+.config-notice-draft {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: center;
+}
+
+.config-notice-label {
+  margin: 0;
+  color: var(--fg-muted);
+  font-size: 14px;
+  white-space: nowrap;
+}
+
 .config-save-off {
   flex-basis: 100%;
   margin: 0;

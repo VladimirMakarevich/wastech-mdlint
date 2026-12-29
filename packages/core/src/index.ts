@@ -44,7 +44,11 @@ export { compareStrings } from "./deterministic-sort.js";
 // Atomic writes - the single write path both hosts use, so no surface re-invents
 // truncate-and-write. The newline helpers behind `--fix` stay core-internal.
 export { writeFileAtomic, writeFilesAtomic } from "./atomic-write.js";
-export type { AtomicFileWrite, AtomicWriteResult } from "./atomic-write.js";
+export type {
+  AtomicFileWrite,
+  AtomicWriteOptions,
+  AtomicWriteResult,
+} from "./atomic-write.js";
 
 // Repo scan
 export {
