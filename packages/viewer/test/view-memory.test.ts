@@ -9,6 +9,7 @@ import {
   choiceOfSwitch,
   cookieText,
   readRemembered,
+  madeChoices,
   rememberChoice,
   rememberedChanged,
   scopeChoices,
@@ -157,7 +158,11 @@ describe("the folder and the changed-only choice the graph and the dashboard sha
     ({
       headers: { cookie: `${name}=${encodeURIComponent(choices)}` },
     }) as unknown as IncomingMessage;
-  const anyFolder = { changesParam: "changed", accepts: () => true } as const;
+  const anyFolder = {
+    selection: ["folder", "changed", "severity", "sort", "dir"],
+    changesParam: "changed",
+    accepts: () => true,
+  } as const;
 
   // One form makes several choices at once - the graph's picker and its changes box - and a folder is
   // any text, while `changed` takes only its two values.
@@ -193,27 +198,21 @@ describe("the folder and the changed-only choice the graph and the dashboard sha
     ]);
   });
 
-  it("fills in the folder and the filter only where the address leaves them out", () => {
+  // Only an address naming none of the page's selection is filled in - the comparison and the
+  // graph's focus are not part of it - and then with a folder and a filter that show something other
+  // than the bare page: an empty folder and a filter turned off add nothing.
+  it("fills in an address that names none of the page's selection", () => {
     const request = withCookie("folder=docs&changed=1&compare=commits");
     expect(
-      withRememberedScope(request, params("sort=path"), name, {
+      withRememberedScope(request, params("focus=a.md&compare=branch"), name, {
+        selection: ["folder", "changes"],
         changesParam: "changes",
         accepts: () => true,
       }).toString(),
-    ).toBe("sort=path&folder=docs&changes=1");
-    // `folder=` is the reader asking for every document, and wins like any other value.
+    ).toBe("focus=a.md&compare=branch&folder=docs&changes=1");
     expect(
       withRememberedScope(
-        request,
-        params("folder=&changed=1"),
-        name,
-        anyFolder,
-      ).toString(),
-    ).toBe("folder=&changed=1");
-    // A filter the reader turned off is remembered as off, and adds nothing.
-    expect(
-      withRememberedScope(
-        withCookie("changed=0"),
+        withCookie("folder=&changed=0"),
         params(""),
         name,
         anyFolder,
@@ -221,24 +220,64 @@ describe("the folder and the changed-only choice the graph and the dashboard sha
     ).toBe("");
   });
 
+  // An address naming any of the selection states all of it: a folder it leaves out is every
+  // document and a filter it leaves out is off, as a GET form sends an unticked box, a page's own
+  // sort link leaves the defaults out, and a shared link names only what its sender chose.
+  it("leaves an address that names part of the selection as it is", () => {
+    const request = withCookie("folder=docs&changed=1");
+    for (const query of ["folder=", "severity=error", "sort=bytes&dir=asc"]) {
+      expect(
+        withRememberedScope(request, params(query), name, anyFolder).toString(),
+        query,
+      ).toBe(query);
+    }
+  });
+
   // A remembered folder deleted since, or one leaving out the document the graph focuses, is no
   // choice; nor is the filter where there are no changes to keep to.
   it("drops a remembered choice the page cannot show", () => {
-    const request = withCookie("folder=gone&changed=1");
     expect(
-      withRememberedScope(request, params(""), name, {
-        changesParam: undefined,
-        accepts: (folder) => folder !== "gone",
-      }).toString(),
+      withRememberedScope(
+        withCookie("folder=gone&changed=1"),
+        params(""),
+        name,
+        {
+          selection: ["folder"],
+          changesParam: undefined,
+          accepts: (folder) => folder !== "gone",
+        },
+      ).toString(),
     ).toBe("");
     expect(
       withRememberedScope(
         { headers: {} } as unknown as IncomingMessage,
-        params("rule=REF-001"),
+        params(""),
         name,
         anyFolder,
       ).toString(),
-    ).toBe("rule=REF-001");
+    ).toBe("");
+  });
+
+  // A form shows every field, so the scripts remember only the fields the reader changed since the
+  // page was drawn: ticking the graph's box on a page where the server set the remembered folder
+  // aside must not save "All documents" over it.
+  it("remembers from a form only what changed since it was drawn", () => {
+    const drawn = new Map([
+      ["folder", ""],
+      ["changed", "0"],
+    ]);
+    expect(
+      madeChoices(drawn, [
+        ["folder", ""],
+        ["changed", "1"],
+      ]),
+    ).toEqual([["changed", "1"]]);
+    expect(
+      madeChoices(drawn, [
+        ["folder", ""],
+        ["changed", "1"],
+      ]),
+    ).toEqual([]);
   });
 
   // The Changes page and a document read only the comparison and its switches from the same cookie,

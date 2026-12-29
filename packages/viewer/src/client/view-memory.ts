@@ -27,12 +27,34 @@ export function rememberChoices(
   ...choices: (readonly [string, string])[]
 ): void {
   const cookie = meta("wastech-view-cookie");
-  if (cookie !== undefined) {
-    document.cookie = cookieText(
-      cookie,
-      rememberChoice(readRemembered(document.cookie, cookie), ...choices),
+  if (cookie === undefined || choices.length === 0) {
+    return;
+  }
+  document.cookie = cookieText(
+    cookie,
+    rememberChoice(readRemembered(document.cookie, cookie), ...choices),
+  );
+  const changed = choices.find(([key]) => key === "changed");
+  if (changed !== undefined) {
+    document.dispatchEvent(
+      new CustomEvent<boolean>(CHANGED_CHOICE, { detail: changed[1] === "1" }),
     );
   }
+}
+
+// Announced on the page whenever the changed-only choice is made, so the other controls for it on the
+// same page - the tree's switch beside the dashboard's filter or the graph's box - follow at once
+// rather than only on the next page, where the server reads the cookie.
+const CHANGED_CHOICE = "wastech:changed-choice";
+
+/**
+ * Call `listener` with the changed-only choice each time a control on this page makes it, including
+ * the listener's own; a listener therefore acts only when its control shows something else.
+ */
+export function onChangedChoice(listener: (on: boolean) => void): void {
+  document.addEventListener(CHANGED_CHOICE, (event) => {
+    listener((event as CustomEvent<boolean>).detail);
+  });
 }
 
 /** The choices remembered for this repository; none on a page that names no cookie. */

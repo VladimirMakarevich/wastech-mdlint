@@ -143,3 +143,21 @@ export function readRemembered(cookie: string, name: string): URLSearchParams {
 export function cookieText(name: string, choices: URLSearchParams): string {
   return `${name}=${encodeURIComponent(choices.toString())}; Path=/; Max-Age=${String(ONE_YEAR_SECONDS)}; SameSite=Strict`;
 }
+
+/**
+ * The choices among `now` that differ from `drawn` - what the page showed when the reader last made a
+ * choice - with `drawn` brought up to date, so a form remembers only what the reader changed. A form
+ * shows every field, and one showing a value the server did not take from the reader - "All
+ * documents" where it set aside a remembered folder that leaves out the graph's focused document -
+ * would otherwise be saved as the reader's choice when they changed something else.
+ */
+export function madeChoices(
+  drawn: Map<string, string>,
+  now: readonly (readonly [string, string])[],
+): (readonly [string, string])[] {
+  const made = now.filter(([key, value]) => drawn.get(key) !== value);
+  for (const [key, value] of made) {
+    drawn.set(key, value);
+  }
+  return made;
+}

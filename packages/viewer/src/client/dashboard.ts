@@ -1,8 +1,8 @@
 import { DashboardRequests } from "./dashboard-requests.js";
 import { onComparisonMoved, onServerEvent } from "./live-reload.js";
 import { initPromptButtons } from "./prompts.js";
-import { rememberChoices } from "./view-memory.js";
-import { scopeChoices } from "./view-memory-model.js";
+import { onChangedChoice, rememberChoices } from "./view-memory.js";
+import { madeChoices, scopeChoices } from "./view-memory-model.js";
 
 // Filters and sorts the dashboard as the reader types, without reloading. It does not filter on its
 // own: on every change it asks the server for the same page the form would open and swaps in that
@@ -32,12 +32,16 @@ export function initDashboard(): void {
   // Only the newest request may change the page: an older answer arriving late would show filters
   // the reader has already moved past.
   let controller: AbortController | undefined;
-  const requests = new DashboardRequests(location.pathname + location.search);
+  // Seeded with the form's address, which names the folder the server drew: a refresh after a save
+  // keeps to it, whatever another page has remembered since.
+  const requests = new DashboardRequests(dashboardAddress(form));
+  const rememberScope = scopeMemory(form);
 
   async function show(address: string, chosen: boolean): Promise<void> {
-    // Not on a refresh after a save, which the reader did not choose.
+    // Remembered before the rows are asked for, so the next graph or tree opens on it; not on a
+    // refresh after a save, which the reader did not choose.
     if (chosen) {
-      rememberScope(address, form!);
+      rememberScope(address);
     }
     requests.asked(address);
     controller?.abort();
@@ -104,24 +108,35 @@ export function initDashboard(): void {
   onServerEvent("diagnostics", refresh);
   onServerEvent("change", refresh);
   onComparisonMoved(refresh);
+  followChangedChoice(form);
 }
 
-// The folder is one choice with the graph's, and the changed filter one with the tree's switch and
-// the graph's rings. Remembered before the rows are asked for: the server fills in an address that
-// leaves the folder out from what is remembered, and an address this script builds leaves it out for
-// "All documents". The changed filter is drawn only where there are changes to keep to; without it
-// the folder is the only choice the dashboard shares.
-function rememberScope(address: string, form: HTMLFormElement): void {
-  const changedFilter =
+// Remembers, for each address the reader asks for, the folder and the changed filter in it that
+// differ from what the page was drawn with - only what the reader changed, since the form shows
+// every field. The changed filter is drawn only where there are changes to keep to.
+function scopeMemory(form: HTMLFormElement): (address: string) => void {
+  const changed =
     form.querySelector('input[name="changed"]') === null
       ? undefined
       : "changed";
-  rememberChoices(
-    ...scopeChoices(
-      new URL(address, location.href).searchParams,
-      changedFilter,
-    ),
-  );
+  const scopeOf = (address: string) =>
+    scopeChoices(new URL(address, location.href).searchParams, changed);
+  const drawn = new Map(scopeOf(dashboardAddress(form)));
+  return (address) => {
+    rememberChoices(...madeChoices(drawn, scopeOf(address)));
+  };
+}
+
+// The tree's changed switch on this page is the same choice as the changed filter, so the filter
+// follows it at once; the box's change event asks for the rows again, as a click on it would.
+function followChangedChoice(form: HTMLFormElement): void {
+  const box = form.querySelector<HTMLInputElement>('input[name="changed"]');
+  onChangedChoice((on) => {
+    if (box !== null && box.checked !== on) {
+      box.checked = on;
+      box.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+  });
 }
 
 // Puts a dashboard page's results, summary and sort fields in place of the ones on screen; `false`
@@ -166,7 +181,9 @@ function dashboardAddress(form: HTMLFormElement): string {
   const params = new URLSearchParams();
   for (const [key, value] of new FormData(form)) {
     // An empty field is "not set"; leaving it out keeps the address as short as the server's own.
-    if (typeof value === "string" && value !== "") {
+    // The folder is kept even empty: an address naming none of the filters is filled in with the
+    // reader's remembered folder, and "All documents" has to stay every document.
+    if (typeof value === "string" && (value !== "" || key === "folder")) {
       params.append(key, value);
     }
   }

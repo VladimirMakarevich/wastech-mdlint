@@ -12,8 +12,8 @@ import {
 } from "./graph-layout.js";
 import { onServerEvent, reloadKeepingScroll } from "./live-reload.js";
 import { onThemeChange } from "./theme-toggle.js";
-import { rememberChoices } from "./view-memory.js";
-import { scopeChoices } from "./view-memory-model.js";
+import { onChangedChoice, rememberChoices } from "./view-memory.js";
+import { madeChoices, scopeChoices } from "./view-memory-model.js";
 
 // The link graph, drawn in two places from the same code: the graph page, where the server renders
 // the folder picker and a list of the documents in view, and a small graph beside each document of
@@ -45,18 +45,29 @@ export function initGraph(): void {
     form.querySelector("button")?.setAttribute("hidden", "");
     // The folder is one choice with the dashboard's, and the changes box one with the tree's changed
     // switch and the dashboard's filter; remembered as the form is sent, the page it asks for is
-    // drawn with them, and so is the next dashboard or tree.
-    form.addEventListener("submit", () => {
+    // drawn with them, and so is the next dashboard or tree. Only what the reader changed.
+    const changesBox = form.querySelector<HTMLInputElement>(
+      'input[name="changes"]',
+    );
+    const scopeOf = (): (readonly [string, string])[] => {
       const sent = new URLSearchParams();
       for (const [key, value] of new FormData(form)) {
         if (typeof value === "string") {
           sent.append(key, value);
         }
       }
-      const changesBox = form.querySelector('input[name="changes"]') !== null;
-      rememberChoices(
-        ...scopeChoices(sent, changesBox ? "changes" : undefined),
-      );
+      return scopeChoices(sent, changesBox === null ? undefined : "changes");
+    };
+    const drawn = new Map(scopeOf());
+    form.addEventListener("submit", () => {
+      rememberChoices(...madeChoices(drawn, scopeOf()));
+    });
+    // The tree's changed switch on this page is the same choice, so the graph follows it at once.
+    onChangedChoice((on) => {
+      if (changesBox !== null && changesBox.checked !== on) {
+        changesBox.checked = on;
+        form.requestSubmit();
+      }
     });
   }
   const params = new URLSearchParams({ folder: canvas.dataset.folder ?? "" });

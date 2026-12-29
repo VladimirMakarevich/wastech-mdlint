@@ -14,7 +14,11 @@ import {
   type ChangeLetter,
   type ReviewStatus,
 } from "./tree-marks.js";
-import { rememberChoices, rememberedChoices } from "./view-memory.js";
+import {
+  onChangedChoice,
+  rememberChoices,
+  rememberedChoices,
+} from "./view-memory.js";
 import { rememberedChanged } from "./view-memory-model.js";
 
 // The changes of the comparison the page shows - picked above the tree - wherever a reader is: a count
@@ -265,6 +269,15 @@ function initFilter(): void {
       },
     ],
   ];
+  // The dashboard's changed filter and the graph's box on this page are the same choice; when either
+  // makes it, the tree follows at once.
+  onChangedChoice((on) => {
+    const input = filterInput();
+    if (input !== null && input.checked !== on) {
+      input.checked = on;
+      applyFilter();
+    }
+  });
   for (const [input, read, write] of switches) {
     const label = input?.closest<HTMLElement>(".tree-filter");
     if (input === null || label === null || label === undefined) {
