@@ -7,6 +7,7 @@ import {
   parseNameStatus,
   parseStatusPorcelain,
 } from "./change-list.js";
+import { filterUnchangedFromBase } from "./worktree-match.js";
 import {
   GitCommandError,
   gitEnvironment,
@@ -572,10 +573,20 @@ export class GitRepository {
     const committed = parseNameStatus(committedOutput.stdout.toString("utf8"));
 
     // `status` reports `HEAD` to the work tree, so the two halves are composed into one comparison
-    // from `from`.
-    const changes = options.worktree
-      ? composeChanges(committed, await this.statusChanges(pathspec))
-      : committed;
+    // from `from`, dropping paths both halves touched that match `from`'s tree entry again.
+    let changes = committed;
+    if (options.worktree) {
+      const workTree = await this.statusChanges(pathspec);
+      changes = await filterUnchangedFromBase({
+        cwd: this.launch.cwd,
+        from: requireObjectName(from),
+        committed,
+        workTree,
+        composed: composeChanges(committed, workTree),
+        run: (args, input) => this.run(args, input),
+        mustRun: (args, input) => this.mustRun(args, input),
+      });
+    }
 
     const toRoot = (topLevel: string) =>
       this.fromTopLevel(topLevel) ?? outside.get(topLevel);

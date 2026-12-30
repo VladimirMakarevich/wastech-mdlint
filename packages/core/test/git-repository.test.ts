@@ -1080,6 +1080,50 @@ describe.skipIf(!hasGit)("openGitRepository (requires git on PATH)", () => {
     },
     TIMEOUT_MS,
   );
+
+  it(
+    "drops committed deletions, edits and renames undone in the work tree back to the merge-base text",
+    async () => {
+      const fixture = await makeRepo();
+      await fixture.write("gone/only.md", "# Only\n\nSame text.\n");
+      await fixture.write("edited.md", "# Edited\n\nOriginal.\n");
+      await fixture.write("moved.md", "# Moved\n\nStays identical.\n");
+      await fixture.write("copied.md", "# Copied\n\nRenamed then restored.\n");
+      await fixture.write("still-edited.md", "# Before\n");
+      fixture.commit("base");
+
+      fixture.git("checkout", "-q", "-b", "feature");
+      fixture.git("rm", "-q", "gone/only.md");
+      await fixture.write("edited.md", "# Edited\n\nCommitted change.\n");
+      fixture.git("mv", "moved.md", "relocated.md");
+      fixture.git("mv", "copied.md", "copied-target.md");
+      fixture.git("rm", "-q", "still-edited.md");
+      fixture.commit("branch changes");
+
+      // Restore `gone/only.md` and `edited.md` from `main` (staged in index), undo `moved.md` on
+      // disk without staging, restore `copied.md` while keeping `copied-target.md`, and restore
+      // `still-edited.md` with different text.
+      fixture.git("checkout", "main", "--", "gone/only.md", "edited.md");
+      await fixture.write("moved.md", "# Moved\n\nStays identical.\n");
+      await rm(path.join(fixture.repo, "relocated.md"));
+      fixture.git("checkout", "main", "--", "copied.md");
+      await fixture.write("still-edited.md", "# After\n");
+
+      const indexPath = path.join(fixture.repo, ".git", "index");
+      const indexBefore = await readFile(indexPath);
+
+      const repository = await open(fixture.repo, fixture.env);
+      const mergeBase = await mergeBaseWithMain(repository);
+      expect(
+        await repository.changedPaths(mergeBase, { worktree: true }),
+      ).toEqual([
+        { status: "A", path: "copied-target.md" },
+        { status: "M", path: "still-edited.md" },
+      ]);
+      expect(await readFile(indexPath)).toEqual(indexBefore);
+    },
+    TIMEOUT_MS,
+  );
 });
 
 describe.skipIf(!hasGit)("resolving the base (requires git on PATH)", () => {
