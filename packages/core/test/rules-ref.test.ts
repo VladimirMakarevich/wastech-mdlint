@@ -1190,3 +1190,131 @@ describe("REF-009 unused link reference definitions", () => {
     expect(second).toBe(first);
   });
 });
+
+// REF-007 and REF-008 blank the content of literal HTML elements through one shared scan, so every
+// case runs through both. `{x}` stands for a mistake the rule under test reports when it is prose;
+// `reported` lists the ones that must be. Each source opens with text, because a tag that starts a
+// line can open an HTML block, which neither rule reads at all.
+describe("REF-007 and REF-008 inline HTML masking", () => {
+  const mistakes = {
+    "REF-007": (name: string) => `[${name}][${name}]`,
+    "REF-008": (name: string) => `(${name})[./${name}.md]`,
+  };
+
+  const codeLike = ["code", "kbd", "samp", "tt", "pre"];
+  const rawText = [
+    "script",
+    "style",
+    "textarea",
+    "title",
+    "xmp",
+    "iframe",
+    "noembed",
+    "noframes",
+  ];
+
+  const cases: [name: string, source: string, reported: string[]][] = [
+    ...[...codeLike, ...rawText].map((element): [string, string, string[]] => [
+      `the content of <${element}>`,
+      `See {a} <${element}>{b}</${element}> {c}`,
+      ["a", "c"],
+    ]),
+
+    ["an element that renders as prose", "See <b>{a}</b> {b}", ["a", "b"]],
+    [
+      "a name that only starts like a literal one",
+      "See <codex>{a}</codex> {b}",
+      ["a", "b"],
+    ],
+
+    ["upper-case tags", "See <CODE>{a}</CODE> {b}", ["b"]],
+    ["tags that differ in case", "See <Code>{a}</cODE> {b}", ["b"]],
+    ["upper-case raw-text tags", "See <SCRIPT>{a}</Script> {b}", ["b"]],
+    ["attributes", 'See <code class="x>y">{a}</code> {b}', ["b"]],
+    ["space before the closing `>`", "See <code >{a}</code > {b}", ["b"]],
+    ["a line break inside", "See <code>{a}\n{b}</code> {c}", ["c"]],
+
+    ["an unclosed element", "See {a} <code>{b} and {c}", ["a"]],
+    [
+      "an unclosed element, up to the end of its paragraph",
+      "See <code>{a}\n\nThen {b}",
+      ["b"],
+    ],
+    [
+      "an unclosed element, up to the end of its table cell",
+      "| h | i |\n| - | - |\n| x <code>{a} | {b} |",
+      ["b"],
+    ],
+    ["an unclosed raw-text element", "See {a} <script>{b} and {c}", ["a"]],
+    // A browser ignores the slash on these elements, so the tag opens one.
+    ["a self-closed tag", "See {a} <code/>{b}", ["a"]],
+
+    ["a stray closing tag", "See {a} </code> {b}", ["a", "b"]],
+    [
+      "a stray closing tag before a pair",
+      "See </code> {a} <code>{b}</code> {c}",
+      ["a", "c"],
+    ],
+    [
+      "a second closing tag",
+      "See <code>{a}</code> {b} </code> {c}",
+      ["b", "c"],
+    ],
+    [
+      "the closing tag of another element",
+      "See <code>{a}</kbd> {b}</code> {c}",
+      ["c"],
+    ],
+
+    [
+      "the same element nested",
+      "See <code>{a} <code>{b}</code> {c}</code> {d}",
+      ["d"],
+    ],
+    [
+      "another literal element nested",
+      "See <code>{a} <kbd>{b}</kbd> {c}</code> {d}",
+      ["d"],
+    ],
+    [
+      "a prose element nested",
+      "See <code>{a} <b>{b}</b> {c}</code> {d}",
+      ["d"],
+    ],
+    [
+      "a literal element in a prose one",
+      "See <b>{a} <code>{b}</code> {c}</b>",
+      ["a", "c"],
+    ],
+    [
+      "tags at different emphasis depths",
+      "See <code>{a} *{b}</code> {c}* {d}",
+      ["c", "d"],
+    ],
+    // Raw text holds no markup, so an opening tag in it is text and the first close ends it.
+    [
+      "the same raw-text element nested",
+      "See <script>{a} <script>{b}</script> {c}",
+      ["c"],
+    ],
+
+    ["a tag in a comment", "See <!-- <code> --> {a}", ["a"]],
+    ["a tag in a code span", "See `<code>` {a}", ["a"]],
+    ["an escaped tag", "See \\<code> {a}", ["a"]],
+  ];
+
+  const runs = (["REF-007", "REF-008"] as const).flatMap((id) =>
+    cases.map(([name, source, reported]) => ({ id, name, source, reported })),
+  );
+
+  it.each(runs)("$id: $name", async ({ id, source, reported }) => {
+    const content = source.replace(/\{(\w)\}/g, (_, name: string) =>
+      mistakes[id](name),
+    );
+    const cwd = await fixtureRepo({ "a.md": `${content}\n` });
+    const { messages } = await lint(cwd, [rule(id)]);
+    expect(
+      messages.map((message) => message.data?.label ?? message.data?.text),
+    ).toEqual(reported);
+  });
+});
