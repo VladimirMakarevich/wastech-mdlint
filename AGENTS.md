@@ -10,7 +10,7 @@ These instructions apply to the entire repository.
 
 Three rules follow from that, and they are not negotiable:
 
-1. **Task documentation is temporary.** A document written to carry one piece of work through to completion is deleted when that work lands. Nothing - no comment, no test, no other document - may build a dependency on it. If a fact has to outlive the task, it goes into the code as a comment, into a test as an assertion, or into the permanent user documentation. A pointer is not a home for a fact.
+1. **Task documentation is temporary.** A document written to carry one piece of work through to completion is deleted when that work lands. That includes a spec from the `spec-task` skill (`docs/tasks/<slug>/`) and a parked-task card from `park` (`docs/backlog/`). `spec-task` shapes the work; `worc-task` turns a ready spec, or one phase of its plan, into an orchestrator task file. Nothing - no comment, no test, no other document - may build a dependency on it. If a fact has to outlive the task, it goes into the code as a comment, into a test as an assertion, or into the permanent user documentation. A pointer is not a home for a fact.
 2. **Permanent documentation is a short list.** [`README.md`](README.md) is the product overview. [`docs/guide/`](docs/guide/README.md) is the full user reference and is maintained. These files and `.agents/rules/` are the agent-operation guidance. Everything else in the tree is either code or temporary.
 3. **Comments carry their own reasons.** See [Comments](#comments) below; the full rule is in [`.agents/rules/coding-style.md`](.agents/rules/coding-style.md).
 
@@ -46,7 +46,7 @@ These hold for every change. Breaking one is a design decision, not an implement
 - Reuse parser libraries and structured AST traversal instead of ad hoc Markdown parsing.
 - Keep token estimation isolated so the current heuristic can be replaced without refactoring unrelated code.
 - Reuse existing local patterns and helper APIs before adding new abstractions. Do not build extension points for hypothetical needs.
-- Do not add skills, `.claude/skills/`, hooks, LSP support, docs-site work, external HTTP link checking, external link caches, or code-plugin execution unless the user explicitly asks for that scope.
+- Do not add skills, `.claude/skills/`, hooks, LSP support, docs-site work, external HTTP link checking, external link caches, or code-plugin execution unless the user explicitly asks for that scope. The one standing exception the owner asked for: the workflow skills from wastech-skills in `.claude/skills/` (pinned in `skills-lock.json`), updated with `npx skills update` and never edited here.
 
 ## Comments
 
