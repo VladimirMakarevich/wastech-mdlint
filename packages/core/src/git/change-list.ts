@@ -136,7 +136,10 @@ export function composeChanges(
   for (const end of endPaths) {
     const middle = late.origin.has(end) ? (late.origin.get(end) ?? null) : end;
     const start = originAtStart(middle);
-    if (start === null) {
+    // A source path that is also present at the end (for example, renamed in a commit and then
+    // restored on disk alongside the new path) was copied rather than moved, so the new path is an
+    // addition and the restored source settles as a modification below.
+    if (start === null || (start !== end && endPaths.has(start))) {
       result.set(end, { status: "A", path: end });
       continue;
     }

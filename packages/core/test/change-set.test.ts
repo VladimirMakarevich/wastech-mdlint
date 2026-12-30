@@ -170,4 +170,50 @@ describe.skipIf(!hasGit)("collectChangeSet (requires git on PATH)", () => {
       }),
     ).toMatchObject({ available: false, reason: "base-not-found" });
   }, 60_000);
+
+  it("omits a committed deletion restored in the work tree with its merge-base text from review", async () => {
+    const fixture = await makeRepo();
+    const config = { include: ["**/*.md"] };
+    await fixture.write("wastech-mdlint.config.json", JSON.stringify(config));
+    await fixture.write("gone/only.md", "# Gone and back\n");
+    fixture.commit("base");
+
+    fixture.git("checkout", "-q", "-b", "feature");
+    fixture.git("rm", "-q", "gone/only.md");
+    fixture.commit("delete only.md");
+    fixture.git("checkout", "main", "--", "gone/only.md");
+
+    const repository = await openGitRepository(fixture.repo, {
+      env: fixture.env,
+    });
+    if (!repository.available) {
+      throw new Error(`expected a repository, got ${repository.reason}`);
+    }
+    const corpus: CorpusMembership = {
+      documents: new Set(["gone/only.md"]),
+      scope: createScopeTester({ cwd: fixture.repo, config }),
+      configPath: "wastech-mdlint.config.json",
+    };
+
+    const worktreeSet = await collectChangeSet(repository, {
+      worktree: true,
+      corpus,
+    });
+    expect(worktreeSet).toMatchObject({
+      worktree: true,
+      documents: [],
+      configChanged: false,
+      outsideCorpus: [],
+      otherFiles: [],
+    });
+
+    const committedOnlySet = await collectChangeSet(repository, {
+      worktree: false,
+      corpus,
+    });
+    expect(committedOnlySet).toMatchObject({
+      worktree: false,
+      documents: [{ status: "D", path: "gone/only.md" }],
+    });
+  }, 60_000);
 });
