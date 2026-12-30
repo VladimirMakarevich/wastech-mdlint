@@ -6,14 +6,31 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.8.0]
+
 ### Added
 
 - `writeFileAtomic` in `@wastech-mdlint/core` takes an optional `commitIf`, asked once the temp file is written and right before the rename that commits it; when it answers `false` the temp is discarded, the target is left as it was, and the call returns `false`. It lets a caller whose right to write can lapse during a slow write - another process taking over its lock - make its last check after the slow part. Without it the call behaves as before and returns `true`.
+- The viewer's `/api/dashboard` takes `compare` (`branch`, `commits` or `uncommitted`), the comparison its change column and changed filter describe. Without it the answer is about the whole branch, as before.
+
+### Changed
+
+- **Compare** in the viewer is one switch for every page. **Branch**, **Commits only** and **Uncommitted** sit above the document tree, and everything that shows changes follows the choice: the tree's letters, dots, filters and deleted rows, the header's **Changes** count and its link, the Changes page, the line above a changed document, the dashboard's change column and filter, and the graph's **Show the changes**. Picking one opens the same page on that comparison with the rest of its address kept, and the choice is remembered for the repository as before; an address that names `compare` still shows what it names. The Changes page and the line above a document no longer have a switch of their own. On **Commits only** a document's page says that it shows the whole branch, since it renders the file on disk.
+- The folder the viewer's graph and dashboard narrow to is one choice, and so are the tree's **Only changed files**, the dashboard's changed filter and the graph's **Show the changes**. Both are remembered for the repository beside **Compare**, whatever port the viewer starts on. `/graph` and `/dashboard` opened from the header, or any address that names none of their filters, lead to the address that names the remembered ones (such as `/dashboard?folder=docs&changed=1`), so a reload, Back or a copied link keeps the selection; an address that names any filter or sort shows exactly that. The tree's switch was kept in the browser before and is off until it is turned on again.
+- In the viewer's **Aa** panel, the text, layout, margin and code settings apply only on pages that show a document's text: a document, a linked file shown as text, and the Changes page. The graph, the dashboard, the config page, search and folder listings keep their own layout. The accent color and the interface fonts still apply to every page.
+- After a fetch that moves only the base branch, viewer pages on **Uncommitted** no longer reload, as their comparison did not change. The dashboard redraws its rows when its comparison moves instead of reloading.
 
 ### Fixed
 
 - A review mark is no longer lost when two viewers of one clone save marks while one of them is stalled. A viewer whose write outlived the 10-second stale age - suspended, its clock stepped, or one slow file - had its lock taken over by another, then went on to save an index read before the other's, dropping the other's mark, and removed the other's lock, letting a third viewer in. Each lock now holds a token of the write that made it, checked once the index is written and right before it replaces the old one: a write whose lock was taken over saves nothing and asks the reader to try again, and removes only a lock that is still its own. A lock that cannot be read back for a moment, as when a virus scanner holds it, is read again rather than taken for another viewer's. Two viewers taking over the same stale lock no longer remove each other's new lock. The lock is kept fresh on a timer through the whole write, a single slow file included, for at most a minute, so a write that hangs no longer blocks every other viewer's marks.
 - An unsaved config change set aside because the file changed on disk is no longer replaced when the change made after it is set aside too. The config page keeps every change set aside, newest first, each in a row of its own that a screen reader names, with its own **Apply** and **Discard** - and **Copy** and **Download** where it has a whole text - until the reader applies or discards it. Discarding one keeps keyboard focus in the notice.
+- On **Uncommitted** or **Commits only**, the viewer's tree and header no longer describe the whole branch: the header could count 25 changed documents while the Changes page it opened listed 2, and a document marked **M** in the tree could say it had no uncommitted changes.
+- **Open in the full graph** in the viewer opens the graph with the changes its small graph marks.
+- Blame in the viewer stays on through the switches above a changed document, and stays visible while the display settings hide source line numbers.
+
+### Security
+
+- The repository's lockfile moves `hono` to 4.13.28, past a low-severity advisory ([GHSA-fchq-xxfc-3c5m](https://github.com/advisories/GHSA-fchq-xxfc-3c5m)). It arrives through `@modelcontextprotocol/sdk` and is loaded only by its HTTP transport, which the stdio-only MCP server does not use, and a fresh install of the published packages already resolves the fixed version.
 
 ## [0.7.1]
 
@@ -270,7 +287,8 @@ First public release. Published manually and carries no provenance attestation; 
 - Windows, macOS, and Linux are all supported: paths in public output are normalized to repository-relative POSIX form, ordering uses a code-point comparator rather than locale collation, and every product file is written through an atomic temp-and-rename path so a failed write cannot truncate an existing file.
 - All analysis is local. No external HTTP link checking, no link cache, no remote schema resolution, and no install-time file writes.
 
-[unreleased]: https://github.com/VladimirMakarevich/wastech-mdlint/compare/v0.7.1...HEAD
+[unreleased]: https://github.com/VladimirMakarevich/wastech-mdlint/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/VladimirMakarevich/wastech-mdlint/compare/v0.7.1...v0.8.0
 [0.7.1]: https://github.com/VladimirMakarevich/wastech-mdlint/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/VladimirMakarevich/wastech-mdlint/compare/v0.6.2...v0.7.0
 [0.6.2]: https://github.com/VladimirMakarevich/wastech-mdlint/compare/v0.6.1...v0.6.2
